@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Learn Anything — Socratic Tutor",
+  title: "Learn Anything",
   description:
     "A self-learning portal that teaches by asking. Diagnostic placement, a 0–5 skill map, spaced review, and a final assessment.",
 };

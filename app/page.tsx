@@ -554,7 +554,6 @@ export default function Page() {
 
             <div className="home-body">
               <div className="hero">
-                <p className="eyebrow">Socratic Tutor</p>
                 <h1>What do you want to master?</h1>
                 <p className="lede">
                   A tutor that asks the questions. You do the reasoning. Every level is earned
@@ -632,9 +631,7 @@ export default function Page() {
               </div>
 
               <p className="fineprint home-fineprint">
-                Built on the Socratic Tutor method: a short diagnostic, a skill map with levels
-                0–5, spaced review, and a final assessment. AI-generated questions can be wrong —
-                verify important facts.
+                AI-generated questions can be wrong — verify important facts.
               </p>
             </div>
           </div>
