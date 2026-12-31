@@ -2,16 +2,13 @@ import { NextResponse } from "next/server";
 import {
   SESSION_COOKIE,
   createSession,
+  createUser,
   getUserByEmail,
-  hashEmail,
   hashPassword,
   isAdminEmail,
   isValidEmail,
-  newUserId,
   normalizeEmail,
-  saveUser,
   sessionCookieOptions,
-  type StoredUser,
 } from "@/lib/auth";
 
 export const runtime = "nodejs";
@@ -41,36 +38,35 @@ export async function POST(req: Request) {
     );
   }
 
-  const existing = await getUserByEmail(email);
-  if (existing) {
-    return NextResponse.json(
-      { error: "An account with this email already exists. Log in instead." },
-      { status: 409 }
-    );
-  }
-
-  const emailHash = hashEmail(email);
-  const now = Date.now();
-  const user: StoredUser = {
-    id: newUserId(),
-    name,
-    email,
-    emailHash,
-    role: isAdminEmail(email) ? "admin" : "user",
-    passwordHash: hashPassword(password),
-    createdAt: now,
-    lastLoginAt: now,
-  };
-
   try {
-    await saveUser(user);
-    const { token, maxAge } = await createSession(emailHash);
+    const existing = await getUserByEmail(email);
+    if (existing) {
+      return NextResponse.json(
+        { error: "An account with this email already exists. Log in instead." },
+        { status: 409 }
+      );
+    }
+
+    const user = await createUser({
+      name,
+      email,
+      role: isAdminEmail(email) ? "admin" : "user",
+      passwordHash: hashPassword(password),
+    });
+    const { token, maxAge } = await createSession(user.id);
     const res = NextResponse.json({
       user: { name: user.name, email: user.email, role: user.role },
     });
     res.cookies.set(SESSION_COOKIE, token, sessionCookieOptions(maxAge));
     return res;
   } catch (e) {
+    const code = (e as { code?: string })?.code;
+    if (code === "23505") {
+      return NextResponse.json(
+        { error: "An account with this email already exists. Log in instead." },
+        { status: 409 }
+      );
+    }
     console.error("signup failed", e);
     return NextResponse.json(
       { error: "Couldn't create your account right now. Try again." },

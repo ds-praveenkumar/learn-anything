@@ -6,7 +6,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { cookies } from "next/headers";
-import { deleteBlobs, readJson, writeJson } from "./blob";
+import { db, toMs } from "./db";
 import type { PublicUser, UserRole } from "./types";
 
 export const SESSION_COOKIE = "la_session";
@@ -16,7 +16,6 @@ export interface StoredUser {
   id: string;
   name: string;
   email: string;
-  emailHash: string;
   role: UserRole;
   passwordHash: string;
   createdAt: number;
@@ -25,14 +24,7 @@ export interface StoredUser {
 
 export interface SessionUser extends PublicUser {
   id: string;
-  emailHash: string;
   createdAt: number;
-}
-
-interface SessionRecord {
-  emailHash: string;
-  createdAt: number;
-  expiresAt: number;
 }
 
 export function normalizeEmail(raw: string): string {
@@ -50,10 +42,6 @@ export function isValidEmail(email: string): boolean {
     !domain.startsWith(".") &&
     !domain.endsWith(".")
   );
-}
-
-export function hashEmail(email: string): string {
-  return createHash("sha256").update(normalizeEmail(email)).digest("hex");
 }
 
 function hashToken(token: string): string {
@@ -86,43 +74,56 @@ export function isAdminEmail(email: string): boolean {
   return list.includes(normalizeEmail(email));
 }
 
-export function userPath(emailHash: string): string {
-  return `users/${emailHash}.json`;
-}
-
-export function statePath(userId: string): string {
-  return `state/${userId}.json`;
-}
-
-function sessionPath(token: string): string {
-  return `sessions/${hashToken(token)}.json`;
+function mapUser(row: Record<string, unknown>): StoredUser {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    email: String(row.email),
+    role: row.role === "admin" ? "admin" : "user",
+    passwordHash: String(row.password_hash),
+    createdAt: toMs(row.created_at),
+    lastLoginAt: toMs(row.last_login_at),
+  };
 }
 
 export async function getUserByEmail(email: string): Promise<StoredUser | null> {
-  return readJson<StoredUser>(userPath(hashEmail(email)));
+  const q = db();
+  const rows = await q`
+    SELECT id, name, email, role, password_hash, created_at, last_login_at
+    FROM users
+    WHERE email = ${normalizeEmail(email)}
+    LIMIT 1
+  `;
+  return rows.length ? mapUser(rows[0] as Record<string, unknown>) : null;
 }
 
-export async function getUserByEmailHash(emailHash: string): Promise<StoredUser | null> {
-  return readJson<StoredUser>(userPath(emailHash));
+export async function createUser(input: {
+  name: string;
+  email: string;
+  passwordHash: string;
+  role: UserRole;
+}): Promise<StoredUser> {
+  const q = db();
+  const rows = await q`
+    INSERT INTO users (id, name, email, role, password_hash)
+    VALUES (${randomUUID()}, ${input.name}, ${input.email}, ${input.role}, ${input.passwordHash})
+    RETURNING id, name, email, role, password_hash, created_at, last_login_at
+  `;
+  return mapUser(rows[0] as Record<string, unknown>);
 }
 
-export async function saveUser(user: StoredUser): Promise<void> {
-  await writeJson(userPath(user.emailHash), user);
+export async function touchLastLogin(userId: string): Promise<void> {
+  const q = db();
+  await q`UPDATE users SET last_login_at = now() WHERE id = ${userId}`;
 }
 
-export function newUserId(): string {
-  return randomUUID();
-}
-
-export async function createSession(emailHash: string): Promise<{ token: string; maxAge: number }> {
+export async function createSession(userId: string): Promise<{ token: string; maxAge: number }> {
   const token = randomBytes(32).toString("base64url");
-  const now = Date.now();
-  const record: SessionRecord = {
-    emailHash,
-    createdAt: now,
-    expiresAt: now + SESSION_MAX_AGE * 1000,
-  };
-  await writeJson(sessionPath(token), record);
+  const q = db();
+  await q`
+    INSERT INTO auth_sessions (token_hash, user_id, expires_at)
+    VALUES (${hashToken(token)}, ${userId}, now() + interval '30 days')
+  `;
   return { token, maxAge: SESSION_MAX_AGE };
 }
 
@@ -138,34 +139,39 @@ export function sessionCookieOptions(maxAge: number) {
 
 export async function destroySession(token: string): Promise<void> {
   try {
-    await deleteBlobs(sessionPath(token));
+    const q = db();
+    await q`DELETE FROM auth_sessions WHERE token_hash = ${hashToken(token)}`;
   } catch {
     // session may already be gone
   }
 }
 
-// ponytail: session + user lookups read two private blobs per request; add a
-// signed JWT cookie or edge config cache if traffic makes Blob reads costly.
 export async function getCurrentUser(): Promise<SessionUser | null> {
   try {
     const store = await cookies();
     const token = store.get(SESSION_COOKIE)?.value;
     if (!token) return null;
-    const session = await readJson<SessionRecord>(sessionPath(token));
-    if (!session) return null;
-    if (session.expiresAt < Date.now()) {
-      await deleteBlobs(sessionPath(token));
+    const tokenHash = hashToken(token);
+    const q = db();
+    const rows = await q`
+      SELECT u.id, u.name, u.email, u.role, u.created_at, s.expires_at
+      FROM auth_sessions s
+      JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ${tokenHash}
+      LIMIT 1
+    `;
+    if (!rows.length) return null;
+    const row = rows[0] as Record<string, unknown>;
+    if (toMs(row.expires_at) < Date.now()) {
+      await q`DELETE FROM auth_sessions WHERE token_hash = ${tokenHash}`;
       return null;
     }
-    const user = await getUserByEmailHash(session.emailHash);
-    if (!user) return null;
     return {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      emailHash: user.emailHash,
-      role: user.role,
-      createdAt: user.createdAt,
+      id: String(row.id),
+      name: String(row.name),
+      email: String(row.email),
+      role: row.role === "admin" ? "admin" : "user",
+      createdAt: toMs(row.created_at),
     };
   } catch {
     return null;

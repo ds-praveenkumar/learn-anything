@@ -5,8 +5,8 @@ import {
   getUserByEmail,
   isValidEmail,
   normalizeEmail,
-  saveUser,
   sessionCookieOptions,
+  touchLastLogin,
   verifyPassword,
 } from "@/lib/auth";
 
@@ -35,9 +35,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Incorrect email or password." }, { status: 401 });
     }
 
-    user.lastLoginAt = Date.now();
-    await saveUser(user);
-    const { token, maxAge } = await createSession(user.emailHash);
+    await touchLastLogin(user.id);
+    const { token, maxAge } = await createSession(user.id);
     const res = NextResponse.json({
       user: { name: user.name, email: user.email, role: user.role },
     });

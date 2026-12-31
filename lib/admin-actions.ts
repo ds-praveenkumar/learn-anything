@@ -3,17 +3,8 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import {
-  SESSION_COOKIE,
-  destroySession,
-  getCurrentUser,
-  getUserByEmail,
-  saveUser,
-  statePath,
-  userPath,
-  type StoredUser,
-} from "./auth";
-import { deleteBlobs, listBlobs, readJson } from "./blob";
+import { SESSION_COOKIE, destroySession, getCurrentUser, normalizeEmail } from "./auth";
+import { db } from "./db";
 
 async function requireAdmin() {
   const admin = await getCurrentUser();
@@ -33,34 +24,20 @@ export async function logoutAction() {
 
 export async function setUserRole(formData: FormData): Promise<void> {
   const admin = await requireAdmin();
-  const email = String(formData.get("email") ?? "");
+  const email = normalizeEmail(String(formData.get("email") ?? ""));
   const makeAdmin = formData.get("role") === "admin";
-  const user = await getUserByEmail(email);
-  if (!user) return;
-  if (user.email === admin.email && !makeAdmin) return; // never demote yourself
-  const next: StoredUser = { ...user, role: makeAdmin ? "admin" : "user" };
-  await saveUser(next);
+  if (normalizeEmail(admin.email) === email && !makeAdmin) return; // never demote yourself
+  const q = db();
+  await q`UPDATE users SET role = ${makeAdmin ? "admin" : "user"} WHERE email = ${email}`;
   revalidatePath("/admin");
 }
 
 export async function deleteUser(formData: FormData): Promise<void> {
   const admin = await requireAdmin();
-  const email = String(formData.get("email") ?? "");
-  const user = await getUserByEmail(email);
-  if (!user || user.email === admin.email) return;
-
-  await deleteBlobs([userPath(user.emailHash), statePath(user.id)]);
-
-  // Revoke this user's active sessions.
-  const sessionBlobs = await listBlobs("sessions/");
-  const owned: string[] = [];
-  await Promise.all(
-    sessionBlobs.map(async (blob) => {
-      const record = await readJson<{ emailHash?: string }>(blob.pathname);
-      if (record?.emailHash === user.emailHash) owned.push(blob.pathname);
-    })
-  );
-  if (owned.length) await deleteBlobs(owned);
-
+  const email = normalizeEmail(String(formData.get("email") ?? ""));
+  if (!email || normalizeEmail(admin.email) === email) return;
+  // Foreign-key cascades remove the user's auth sessions and saved tutor state.
+  const q = db();
+  await q`DELETE FROM users WHERE email = ${email}`;
   revalidatePath("/admin");
 }

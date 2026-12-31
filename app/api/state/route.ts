@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { getCurrentUser, statePath } from "@/lib/auth";
-import { readJson, writeJson } from "@/lib/blob";
+import { getCurrentUser } from "@/lib/auth";
+import { getUserSessions, saveUserSessions } from "@/lib/tutor-state";
 import type { Session } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -8,11 +8,6 @@ export const dynamic = "force-dynamic";
 
 const MAX_SESSIONS = 100;
 const MAX_STATE_BYTES = 1_500_000;
-
-interface SavedState {
-  sessions: Session[];
-  updatedAt: number;
-}
 
 function isSessionLike(value: unknown): value is Session {
   if (!value || typeof value !== "object") return false;
@@ -30,10 +25,13 @@ function isSessionLike(value: unknown): value is Session {
 export async function GET() {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Not logged in." }, { status: 401 });
-  const saved = await readJson<SavedState>(statePath(user.id));
-  return NextResponse.json({
-    sessions: Array.isArray(saved?.sessions) ? saved.sessions.filter(isSessionLike) : [],
-  });
+  try {
+    const saved = await getUserSessions(user.id);
+    return NextResponse.json({ sessions: saved.filter(isSessionLike) });
+  } catch (e) {
+    console.error("state load failed", e);
+    return NextResponse.json({ error: "Couldn't load your sessions." }, { status: 502 });
+  }
 }
 
 export async function PUT(req: Request) {
@@ -58,10 +56,7 @@ export async function PUT(req: Request) {
   }
 
   try {
-    await writeJson(statePath(user.id), {
-      sessions,
-      updatedAt: Date.now(),
-    } satisfies SavedState);
+    await saveUserSessions(user.id, sessions);
     return NextResponse.json({ ok: true });
   } catch (e) {
     console.error("state save failed", e);

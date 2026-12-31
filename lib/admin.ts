@@ -1,5 +1,4 @@
-import { statePath, type StoredUser } from "./auth";
-import { listBlobs, readJson } from "./blob";
+import { db, toMs } from "./db";
 import { overallProgress } from "./store";
 import type { Phase, Session, UserRole } from "./types";
 
@@ -30,56 +29,53 @@ export interface AdminOverview {
   stats: { users: number; admins: number; sessions: number; messages: number };
 }
 
-interface SavedState {
-  sessions?: Session[];
-  updatedAt?: number;
-}
-
-// ponytail: reads every user/state blob per admin page load; fine for tens of
-// accounts, move to a SQL store or aggregate blob if the user base grows.
 export async function getAdminOverview(): Promise<AdminOverview> {
-  const blobs = await listBlobs("users/");
-  const stored = (
-    await Promise.all(blobs.map((blob) => readJson<StoredUser>(blob.pathname)))
-  ).filter((u): u is StoredUser => Boolean(u && u.id && u.email));
+  const q = db();
+  const rows = (await q`
+    SELECT u.id, u.name, u.email, u.role, u.created_at, u.last_login_at,
+           s.sessions, s.updated_at AS state_updated_at
+    FROM users u
+    LEFT JOIN user_state s ON s.user_id = u.id
+    ORDER BY u.created_at DESC
+  `) as Record<string, unknown>[];
 
-  const states = await Promise.all(
-    stored.map((u) => readJson<SavedState>(statePath(u.id)))
-  );
-
-  const users: AdminUserRow[] = stored.map((u, i) => {
-    const sessions = Array.isArray(states[i]?.sessions) ? states[i]!.sessions! : [];
-    return {
-      id: u.id,
-      name: u.name,
-      email: u.email,
-      role: u.role,
-      createdAt: u.createdAt,
-      lastLoginAt: u.lastLoginAt,
-      sessions: sessions.length,
-      messages: sessions.reduce((n, s) => n + (Array.isArray(s.messages) ? s.messages.length : 0), 0),
-    };
-  });
-
+  const users: AdminUserRow[] = [];
   const recent: RecentTutorSession[] = [];
-  stored.forEach((u, i) => {
-    const sessions = Array.isArray(states[i]?.sessions) ? states[i]!.sessions! : [];
-    sessions.forEach((s) => {
-      if (!s || typeof s.topic !== "string") return;
+
+  for (const row of rows) {
+    const email = String(row.email);
+    const sessions = Array.isArray(row.sessions) ? (row.sessions as Session[]) : [];
+    const stateUpdatedAt = toMs(row.state_updated_at);
+
+    users.push({
+      id: String(row.id),
+      name: String(row.name),
+      email,
+      role: row.role === "admin" ? "admin" : "user",
+      createdAt: toMs(row.created_at),
+      lastLoginAt: toMs(row.last_login_at),
+      sessions: sessions.length,
+      messages: sessions.reduce(
+        (n, s) => n + (Array.isArray(s?.messages) ? s.messages.length : 0),
+        0
+      ),
+    });
+
+    for (const s of sessions) {
+      if (!s || typeof s.topic !== "string") continue;
       recent.push({
         id: s.id,
         topic: s.topic,
-        learner: u.email,
+        learner: email,
         phase: s.phase,
         mastery: overallProgress(s),
         messages: Array.isArray(s.messages) ? s.messages.length : 0,
-        updatedAt: typeof s.updatedAt === "number" ? s.updatedAt : 0,
+        updatedAt: typeof s.updatedAt === "number" ? s.updatedAt : stateUpdatedAt,
       });
-    });
-  });
-  recent.sort((a, b) => b.updatedAt - a.updatedAt);
+    }
+  }
 
-  users.sort((a, b) => b.createdAt - a.createdAt);
+  recent.sort((a, b) => b.updatedAt - a.updatedAt);
 
   return {
     users,
