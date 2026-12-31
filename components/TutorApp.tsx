@@ -52,6 +52,7 @@ export function TutorApp({ user }: { user: PublicUser }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
   const [pendingStart, setPendingStart] = useState<{ topic: string; level: number } | null>(null);
+  const [pendingSend, setPendingSend] = useState<string | null>(null);
 
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [pulse, setPulse] = useState(0);
@@ -257,20 +258,38 @@ export function TutorApp({ user }: { user: PublicUser }) {
       const p = pendingStart;
       setPendingStart(null);
       beginSession(p.topic, p.level, next);
+    } else if (pendingSend) {
+      const text = pendingSend;
+      setPendingSend(null);
+      sendMessage(text, next);
     }
   }
 
   function handleSettingOpen() {
     setPendingStart(null);
+    setPendingSend(null);
     setSettingsNotice(null);
     setSettingsOpen(true);
   }
 
-  function sendMessage(raw?: string) {
+  function requireKey(textToSend?: string) {
+    if (textToSend !== undefined) setPendingSend(textToSend);
+    setSettingsNotice(
+      "Add an AI provider key to continue this session. It stays in this tab and isn't saved after a reload."
+    );
+    setSettingsOpen(true);
+  }
+
+  function sendMessage(raw?: string, cfgOverride?: ProviderConfig) {
     const text = (raw ?? input).trim();
-    if (!text || loading || !active || !hasUsableConfig(config)) return;
+    if (!text || loading || !active) return;
     if (/^show progress$/i.test(text)) {
       showProgress();
+      return;
+    }
+    const cfg = cfgOverride ?? config;
+    if (!hasUsableConfig(cfg)) {
+      requireKey(text);
       return;
     }
     const next: Session = {
@@ -281,11 +300,15 @@ export function TutorApp({ user }: { user: PublicUser }) {
     setSessions((prev) => prev.map((s) => (s.id === active.id ? next : s)));
     setInput("");
     if (inputRef.current) inputRef.current.style.height = "auto";
-    void runTurn(next, next.messages, config);
+    void runTurn(next, next.messages, cfg);
   }
 
   function retry() {
-    if (!active || loading || !hasUsableConfig(config)) return;
+    if (!active || loading) return;
+    if (!hasUsableConfig(config)) {
+      requireKey();
+      return;
+    }
     const history: Message[] = active.messages.length
       ? active.messages
       : [{ role: "user", content: startPrompt(active.topic, active.targetLevel) }];
@@ -306,6 +329,7 @@ export function TutorApp({ user }: { user: PublicUser }) {
     setInput("");
     setSidebarOpen(false);
     setSettingsNotice(null);
+    setPendingSend(null);
     setHomeError(null);
   }
 
@@ -547,6 +571,14 @@ export function TutorApp({ user }: { user: PublicUser }) {
             )}
 
             <footer className="composer-dock">
+              {!hasUsableConfig(config) && (
+                <div className="key-needed" role="note">
+                  <span>Add an AI provider key to continue this session.</span>
+                  <button type="button" className="text-btn" onClick={() => requireKey()}>
+                    Add Key
+                  </button>
+                </div>
+              )}
               <div className="chips" aria-label="Tutor commands">
                 <button type="button" className="chip" onClick={showProgress}>
                   Show Progress
@@ -753,6 +785,7 @@ export function TutorApp({ user }: { user: PublicUser }) {
         onClose={() => {
           setSettingsOpen(false);
           setPendingStart(null);
+          setPendingSend(null);
           setSettingsNotice(null);
         }}
         onSave={handleSaveSettings}

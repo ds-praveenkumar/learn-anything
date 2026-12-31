@@ -992,6 +992,24 @@ a {
   margin-right: auto;
 }
 
+.key-needed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  background: var(--accent-soft);
+  border-radius: var(--radius-md);
+  font-size: var(--text-body);
+  line-height: var(--lh-body);
+}
+
+.key-needed .text-btn {
+  min-height: var(--control);
+}
+
 .composer-dock .chips {
   margin-bottom: var(--space-1);
   flex-wrap: nowrap;
