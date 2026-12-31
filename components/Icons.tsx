@@ -60,6 +60,18 @@ export const TrashIcon = (p: P) => (
   </Base>
 );
 
+export const LogOutIcon = (p: P) => (
+  <Base {...p}>
+    <path d="M10 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9" />
+  </Base>
+);
+
+export const ShieldIcon = (p: P) => (
+  <Base {...p}>
+    <path d="M12 3l7 3v6c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6l7-3z" />
+  </Base>
+);
+
 export const CopyIcon = (p: P) => (
   <Base {...p}>
     <rect x="9" y="9" width="11" height="11" rx="2" />

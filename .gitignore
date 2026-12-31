@@ -7,3 +7,5 @@ next-env.d.ts
 .opencode
 .env
 .mcp.json
+.env*.local
+.env*

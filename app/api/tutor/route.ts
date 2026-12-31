@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getCurrentUser } from "@/lib/auth";
 import { buildSystemPrompt } from "@/lib/prompt";
 import { isProviderId, PROVIDERS } from "@/lib/providers";
 import type {
@@ -93,6 +94,9 @@ function resolveConfig(config: Partial<ProviderConfig> | undefined) {
 }
 
 export async function POST(req: Request) {
+  const user = await getCurrentUser();
+  if (!user) return bad("You need to log in to continue.", 401);
+
   let body: {
     config?: Partial<ProviderConfig>;
     messages?: Message[];

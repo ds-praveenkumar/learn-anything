@@ -1,0 +1,772 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Ledger } from "@/components/Ledger";
+import { Markdown } from "@/components/Markdown";
+import { SettingsSheet } from "@/components/SettingsSheet";
+import { Sheet } from "@/components/Sheet";
+import {
+  ArrowUpIcon,
+  LedgerMark,
+  LogOutIcon,
+  PanelLeftIcon,
+  PlusIcon,
+  ShieldIcon,
+  SlidersIcon,
+  TrashIcon,
+} from "@/components/Icons";
+import { logoutAction } from "@/lib/admin-actions";
+import { PHASE_LABEL, SUGGESTIONS } from "@/lib/providers";
+import { startPrompt } from "@/lib/prompt";
+import { hasUsableConfig, loadConfig, overallProgress, saveConfig } from "@/lib/store";
+import type {
+  Message,
+  Phase,
+  ProviderConfig,
+  PublicUser,
+  Session,
+  TutorResult,
+} from "@/lib/types";
+
+const COMMANDS = ["Harder", "Easier", "Just tell me"];
+
+export function TutorApp({ user }: { user: PublicUser }) {
+  const [hydrated, setHydrated] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const skipSaveRef = useRef(true);
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [config, setConfig] = useState<ProviderConfig | null>(null);
+
+  const [topic, setTopic] = useState("");
+  const [targetLevel, setTargetLevel] = useState(4);
+  const [homeError, setHomeError] = useState<string | null>(null);
+
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [progressOpen, setProgressOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
+  const [pendingStart, setPendingStart] = useState<{ topic: string; level: number } | null>(null);
+
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [pulse, setPulse] = useState(0);
+
+  const threadRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const topicRef = useRef<HTMLInputElement>(null);
+
+  const active = useMemo(
+    () => sessions.find((s) => s.id === activeId) ?? null,
+    [sessions, activeId]
+  );
+
+  // Load provider preferences locally and saved sessions from the account.
+  useEffect(() => {
+    let cancelled = false;
+    setConfig(loadConfig());
+    (async () => {
+      try {
+        const res = await fetch("/api/state", { cache: "no-store" });
+        if (res.status === 401) {
+          window.location.assign("/login");
+          return;
+        }
+        if (!res.ok) throw new Error("load failed");
+        const data = await res.json();
+        if (cancelled) return;
+        const saved: Session[] = Array.isArray(data.sessions) ? data.sessions : [];
+        setSessions(saved);
+        if (saved.length) {
+          const latest = [...saved].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+          setActiveId(latest.id);
+        }
+      } catch {
+        if (!cancelled) setSaveStatus("error");
+      } finally {
+        if (!cancelled) setHydrated(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Debounced save of session state to the account's blob storage.
+  useEffect(() => {
+    if (!hydrated) return;
+    if (skipSaveRef.current) {
+      skipSaveRef.current = false;
+      return;
+    }
+    setSaveStatus("saving");
+    const t = window.setTimeout(async () => {
+      try {
+        const res = await fetch("/api/state", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessions }),
+        });
+        setSaveStatus(res.ok ? "saved" : "error");
+      } catch {
+        setSaveStatus("error");
+      }
+    }, 600);
+    return () => window.clearTimeout(t);
+  }, [sessions, hydrated]);
+
+  // Keep the newest turn in view.
+  useEffect(() => {
+    const el = threadRef.current;
+    if (!el) return;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollTo({ top: el.scrollHeight, behavior: reduce ? "auto" : "smooth" });
+  }, [active?.messages.length, activeId, loading, error]);
+
+  useEffect(() => {
+    if (!pulse) return;
+    const t = window.setTimeout(() => setPulse(0), 900);
+    return () => window.clearTimeout(t);
+  }, [pulse]);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setSidebarOpen(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sidebarOpen]);
+
+  const callTutor = useCallback(
+    async (session: Session, messages: Message[], cfg: ProviderConfig): Promise<TutorResult> => {
+      const res = await fetch("/api/tutor", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ config: cfg, session, messages }),
+      });
+      let data: unknown;
+      try {
+        data = await res.json();
+      } catch {
+        throw new Error("The tutor sent an unreadable reply. Try again.");
+      }
+      if (!res.ok) {
+        const err = (data as { error?: string }).error;
+        throw new Error(err || "Something went wrong. Try again.");
+      }
+      return data as TutorResult;
+    },
+    []
+  );
+
+  const applyResult = useCallback((id: string, result: TutorResult) => {
+    setSessions((prev) =>
+      prev.map((s) => {
+        if (s.id !== id) return s;
+        const subskills = result.subskills?.length ? result.subskills : s.subskills;
+        let focusId = result.focusId !== undefined ? result.focusId : s.focusId;
+        if (focusId && !subskills.some((x) => x.id === focusId)) focusId = s.focusId;
+        const phase: Phase = result.phase ?? s.phase;
+        return {
+          ...s,
+          phase,
+          subskills,
+          focusId,
+          summary: result.summary ?? s.summary,
+          weakAreas: result.weakAreas ?? s.weakAreas,
+          messages: [...s.messages, { role: "assistant", content: result.reply }],
+          updatedAt: Date.now(),
+        };
+      })
+    );
+  }, []);
+
+  const runTurn = useCallback(
+    async (session: Session, history: Message[], cfg: ProviderConfig) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const result = await callTutor(session, history, cfg);
+        applyResult(session.id, result);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Something went wrong. Try again.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [applyResult, callTutor]
+  );
+
+  const beginSession = useCallback(
+    (rawTopic: string, level: number, cfg: ProviderConfig) => {
+      const clean = rawTopic.trim().slice(0, 80);
+      const id =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `s-${Date.now()}`;
+      const now = Date.now();
+      const session: Session = {
+        id,
+        topic: clean,
+        targetLevel: level,
+        phase: "diagnostic",
+        subskills: [],
+        focusId: null,
+        messages: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      setSessions((prev) => [session, ...prev]);
+      setActiveId(id);
+      setTopic("");
+      setHomeError(null);
+      setInput("");
+      setError(null);
+      setProgressOpen(false);
+      setSidebarOpen(false);
+      void runTurn(session, [{ role: "user", content: startPrompt(clean, level) }], cfg);
+    },
+    [runTurn]
+  );
+
+  function handleStart(e?: React.FormEvent) {
+    e?.preventDefault();
+    const clean = topic.trim();
+    if (clean.length < 2) {
+      setHomeError("Enter a topic you want to learn — at least two characters.");
+      return;
+    }
+    if (!hasUsableConfig(config)) {
+      setPendingStart({ topic: clean, level: targetLevel });
+      setSettingsNotice("Add an AI provider key to start your session. It stays in this browser.");
+      setSettingsOpen(true);
+      return;
+    }
+    beginSession(clean, targetLevel, config);
+  }
+
+  function handleSaveSettings(next: ProviderConfig) {
+    setConfig(next);
+    saveConfig(next);
+    setSettingsOpen(false);
+    setSettingsNotice(null);
+    if (pendingStart) {
+      const p = pendingStart;
+      setPendingStart(null);
+      beginSession(p.topic, p.level, next);
+    }
+  }
+
+  function handleSettingOpen() {
+    setPendingStart(null);
+    setSettingsNotice(null);
+    setSettingsOpen(true);
+  }
+
+  function sendMessage(raw?: string) {
+    const text = (raw ?? input).trim();
+    if (!text || loading || !active || !hasUsableConfig(config)) return;
+    if (/^show progress$/i.test(text)) {
+      showProgress();
+      return;
+    }
+    const next: Session = {
+      ...active,
+      messages: [...active.messages, { role: "user", content: text }],
+      updatedAt: Date.now(),
+    };
+    setSessions((prev) => prev.map((s) => (s.id === active.id ? next : s)));
+    setInput("");
+    if (inputRef.current) inputRef.current.style.height = "auto";
+    void runTurn(next, next.messages, config);
+  }
+
+  function retry() {
+    if (!active || loading || !hasUsableConfig(config)) return;
+    const history: Message[] = active.messages.length
+      ? active.messages
+      : [{ role: "user", content: startPrompt(active.topic, active.targetLevel) }];
+    void runTurn(active, history, config);
+  }
+
+  function showProgress() {
+    if (typeof window !== "undefined" && window.matchMedia("(min-width: 1180px)").matches) {
+      setPulse((p) => p + 1);
+    } else {
+      setProgressOpen(true);
+    }
+  }
+
+  function newSession() {
+    setActiveId(null);
+    setError(null);
+    setInput("");
+    setSidebarOpen(false);
+    setSettingsNotice(null);
+    setHomeError(null);
+  }
+
+  function selectSession(id: string) {
+    setActiveId(id);
+    setError(null);
+    setSidebarOpen(false);
+  }
+
+  function deleteSession(id: string) {
+    setConfirmId(null);
+    setSessions((prev) => {
+      const rest = prev.filter((s) => s.id !== id);
+      if (id === activeId) {
+        const next = [...rest].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+        setActiveId(next ? next.id : null);
+      }
+      return rest;
+    });
+  }
+
+  const showSidebar = hydrated && sessions.length > 0;
+  const pct = active ? overallProgress(active) : 0;
+  const loadingLabel =
+    active && active.messages.length === 0
+      ? "Building your skill map…"
+      : active?.phase === "assessment"
+        ? "Scoring your assessment…"
+        : "Reading your reasoning…";
+  const initials =
+    user.name
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() ?? "")
+      .join("") || "U";
+  const saveLabel =
+    saveStatus === "saving"
+      ? "Saving…"
+      : saveStatus === "saved"
+        ? "All changes saved"
+        : saveStatus === "error"
+          ? "Couldn’t sync with your account"
+          : "Sessions save to your account";
+
+  if (!hydrated) {
+    return (
+      <div className="boot">
+        <span className="brand-mark">
+          <LedgerMark size={20} />
+        </span>
+        <p role="status">Loading your sessions…</p>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`app ${showSidebar ? "with-sidebar" : ""} ${active ? "with-inspector" : ""}`}
+    >
+      {showSidebar && (
+        <>
+          <aside className={`sidebar ${sidebarOpen ? "is-open" : ""}`} aria-label="Sessions">
+            <div className="brand">
+              <span className="brand-mark">
+                <LedgerMark size={18} />
+              </span>
+              <span className="brand-name">Learn Anything</span>
+            </div>
+            <button type="button" className="btn-new" onClick={newSession}>
+              <PlusIcon width={18} height={18} />
+              New Session
+            </button>
+            <p className="sidebar-label">Sessions</p>
+            <ul className="session-list">
+              {sessions
+                .slice()
+                .sort((a, b) => b.updatedAt - a.updatedAt)
+                .map((s) => {
+                  const isActive = s.id === activeId;
+                  const confirming = confirmId === s.id;
+                  return (
+                    <li key={s.id} className={`session-item ${isActive ? "is-active" : ""}`}>
+                      {confirming ? (
+                        <div className="delete-confirm" role="group" aria-label={`Delete ${s.topic}?`}>
+                          <span>Delete this session?</span>
+                          <div>
+                            <button type="button" className="text-btn danger" onClick={() => deleteSession(s.id)}>
+                              Delete
+                            </button>
+                            <button type="button" className="text-btn" onClick={() => setConfirmId(null)}>
+                              Keep
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="session-main"
+                            onClick={() => selectSession(s.id)}
+                            aria-current={isActive ? "page" : undefined}
+                          >
+                            <span className="session-title">{s.topic}</span>
+                            <span className="session-meta">
+                              {PHASE_LABEL[s.phase]} · {overallProgress(s)}%
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn session-del"
+                            aria-label={`Delete session ${s.topic}`}
+                            onClick={() => setConfirmId(s.id)}
+                          >
+                            <TrashIcon width={16} height={16} />
+                          </button>
+                        </>
+                      )}
+                    </li>
+                  );
+                })}
+            </ul>
+            <div className="sidebar-foot">
+              <div className="user-row">
+                <span className="user-avatar" aria-hidden="true">
+                  {initials}
+                </span>
+                <span className="user-id">
+                  <span className="user-name">{user.name}</span>
+                  <span className="user-email">{user.email}</span>
+                </span>
+              </div>
+              {user.role === "admin" && (
+                <Link href="/admin" className="nav-btn">
+                  <ShieldIcon width={18} height={18} />
+                  Admin
+                </Link>
+              )}
+              <button type="button" className="nav-btn" onClick={handleSettingOpen}>
+                <SlidersIcon width={18} height={18} />
+                Settings
+              </button>
+              <form action={logoutAction}>
+                <button type="submit" className="nav-btn">
+                  <LogOutIcon width={18} height={18} />
+                  Log Out
+                </button>
+              </form>
+              <p className={`sidebar-note ${saveStatus === "error" ? "is-error" : ""}`}>
+                {saveLabel}
+              </p>
+            </div>
+          </aside>
+          {sidebarOpen && (
+            <button
+              type="button"
+              className="scrim"
+              aria-label="Close sessions"
+              onClick={() => setSidebarOpen(false)}
+            />
+          )}
+        </>
+      )}
+
+      <main className="main">
+        {active ? (
+          <div className="session-view">
+            <header className="toolbar">
+              {showSidebar && (
+                <button
+                  type="button"
+                  className="icon-btn toolbar-sidebar"
+                  aria-label="Show sessions"
+                  onClick={() => setSidebarOpen(true)}
+                >
+                  <PanelLeftIcon />
+                </button>
+              )}
+              <div className="toolbar-title">
+                <h1>{active.topic}</h1>
+                <p>
+                  {PHASE_LABEL[active.phase]} · Target {active.targetLevel}/5
+                </p>
+              </div>
+              <button
+                type="button"
+                className="toolbar-progress"
+                onClick={showProgress}
+                aria-label={`Show mastery, ${pct} percent`}
+              >
+                <span className="toolbar-pct">{pct}%</span>
+                <span className="toolbar-label">Mastery</span>
+              </button>
+            </header>
+
+            <div className="thread" ref={threadRef}>
+              <div className="thread-inner">
+                {active.messages.map((m, i) =>
+                  m.role === "user" ? (
+                    <div key={i} className="turn user">
+                      <div className="bubble-user">{m.content}</div>
+                    </div>
+                  ) : (
+                    <div key={i} className="turn tutor">
+                      <span className="turn-mark" aria-hidden="true">
+                        <LedgerMark size={14} />
+                      </span>
+                      <div className="bubble-tutor">
+                        <span className="sr-only">Tutor: </span>
+                        <Markdown text={m.content} />
+                      </div>
+                    </div>
+                  )
+                )}
+                {loading && (
+                  <div className="turn tutor">
+                    <span className="turn-mark" aria-hidden="true">
+                      <LedgerMark size={14} />
+                    </span>
+                    <p className="thinking" role="status">
+                      <span className="thinking-dots" aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                      {loadingLabel}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {error && (
+              <div className="error-banner" role="alert">
+                <span>{error}</span>
+                <button type="button" className="btn-secondary small" onClick={retry} disabled={loading}>
+                  Try Again
+                </button>
+              </div>
+            )}
+
+            <footer className="composer-dock">
+              <div className="chips" aria-label="Tutor commands">
+                <button type="button" className="chip" onClick={showProgress}>
+                  Show Progress
+                </button>
+                {COMMANDS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className="chip"
+                    disabled={loading}
+                    onClick={() => sendMessage(c)}
+                  >
+                    {c}
+                  </button>
+                ))}
+              </div>
+              <form
+                className="composer"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  sendMessage();
+                }}
+              >
+                <label htmlFor="answer" className="sr-only">
+                  Your answer
+                </label>
+                <textarea
+                  id="answer"
+                  ref={inputRef}
+                  rows={1}
+                  value={input}
+                  disabled={loading}
+                  placeholder={
+                    active.phase === "complete"
+                      ? "Ask a follow-up or revisit a weak area…"
+                      : active.phase === "diagnostic"
+                        ? "Type your answer…"
+                        : "Explain your reasoning…"
+                  }
+                  onChange={(e) => {
+                    setInput(e.target.value);
+                    e.target.style.height = "auto";
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      sendMessage();
+                    }
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="send-btn"
+                  aria-label="Send Answer"
+                  disabled={loading || !input.trim()}
+                >
+                  <ArrowUpIcon />
+                </button>
+              </form>
+              <p className="composer-note">
+                AI tutor · answers can be wrong
+                <span className="keys-hint"> · Enter to send, Shift+Enter for a new line</span>
+              </p>
+            </footer>
+          </div>
+        ) : (
+          <div className="home">
+            <header className="home-top">
+              <div className="brand home-brand">
+                <span className="brand-mark">
+                  <LedgerMark size={18} />
+                </span>
+                <span className="brand-name">Learn Anything</span>
+              </div>
+              <div className="home-actions">
+                {user.role === "admin" && (
+                  <Link href="/admin" className="text-btn home-admin-link">
+                    Admin
+                  </Link>
+                )}
+                {showSidebar && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="Show sessions"
+                    onClick={() => setSidebarOpen(true)}
+                  >
+                    <PanelLeftIcon />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Tutor Settings"
+                  onClick={handleSettingOpen}
+                >
+                  <SlidersIcon />
+                </button>
+                <form action={logoutAction}>
+                  <button type="submit" className="icon-btn" aria-label="Log Out">
+                    <LogOutIcon />
+                  </button>
+                </form>
+              </div>
+            </header>
+
+            <div className="home-body">
+              <div className="hero">
+                <h1>What do you want to master?</h1>
+                <p className="lede">
+                  A tutor that asks the questions. You do the reasoning. Every level is earned
+                  through real answers, one question at a time.
+                </p>
+              </div>
+
+              <form className="starter" onSubmit={handleStart} noValidate>
+                <label htmlFor="topic" className="sr-only">
+                  Topic you want to learn
+                </label>
+                <input
+                  id="topic"
+                  ref={topicRef}
+                  className="topic-input"
+                  type="text"
+                  value={topic}
+                  onChange={(e) => {
+                    setTopic(e.target.value);
+                    if (homeError) setHomeError(null);
+                  }}
+                  placeholder="e.g. Bayesian statistics"
+                  autoComplete="off"
+                  maxLength={80}
+                  autoFocus
+                />
+                <div className="starter-row">
+                  <div className="segmented" role="group" aria-label="Target level">
+                    <button
+                      type="button"
+                      aria-pressed={targetLevel === 4}
+                      className={targetLevel === 4 ? "is-on" : ""}
+                      onClick={() => setTargetLevel(4)}
+                    >
+                      Solid · 4/5
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={targetLevel === 5}
+                      className={targetLevel === 5 ? "is-on" : ""}
+                      onClick={() => setTargetLevel(5)}
+                    >
+                      Mastery · 5/5
+                    </button>
+                  </div>
+                  <button type="submit" className="btn-primary">
+                    Start Session
+                  </button>
+                </div>
+                {homeError && (
+                  <p className="form-error" role="alert">
+                    {homeError}
+                  </p>
+                )}
+              </form>
+
+              <div className="suggestions">
+                <p className="suggestions-label">Or try one of these</p>
+                <div className="suggestion-list">
+                  {SUGGESTIONS.map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      className="chip"
+                      onClick={() => {
+                        setTopic(s);
+                        setHomeError(null);
+                        topicRef.current?.focus();
+                      }}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <p className="fineprint home-fineprint">
+                AI-generated questions can be wrong — verify important facts.
+              </p>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {active && (
+        <aside className={`inspector ${pulse ? "is-pulse" : ""}`} aria-label="Mastery panel">
+          <Ledger session={active} />
+        </aside>
+      )}
+
+      <SettingsSheet
+        open={settingsOpen}
+        config={config}
+        notice={settingsNotice}
+        onClose={() => {
+          setSettingsOpen(false);
+          setPendingStart(null);
+          setSettingsNotice(null);
+        }}
+        onSave={handleSaveSettings}
+      />
+
+      {active && (
+        <Sheet open={progressOpen} onClose={() => setProgressOpen(false)} title="Mastery">
+          <Ledger session={active} />
+        </Sheet>
+      )}
+
+      <span className="sr-only" aria-live="polite">
+        {pulse ? "Mastery panel updated." : ""}
+      </span>
+    </div>
+  );
+}

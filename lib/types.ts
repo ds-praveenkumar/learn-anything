@@ -36,6 +36,14 @@ export interface TutorResult {
   weakAreas?: string[];
 }
 
+export type UserRole = "user" | "admin";
+
+export interface PublicUser {
+  name: string;
+  email: string;
+  role: UserRole;
+}
+
 export type ProviderId = "openai" | "gemini" | "groq" | "openrouter";
 
 export interface ProviderConfig {
