@@ -194,7 +194,10 @@ export async function POST(req: Request) {
   }
 
   if (!upstream.ok) {
-    const friendly = friendlyTutorError(upstream.status, upstream.text);
+    const friendly = friendlyTutorError(upstream.status, upstream.text, {
+      provider: tutorConfig.provider,
+      model: tutorConfig.model,
+    });
     return bad(friendly.message, friendly.status);
   }
 

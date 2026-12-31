@@ -11,6 +11,11 @@ export interface SettingsInput {
   apiKey?: string;
 }
 
+interface ModelOption {
+  id: string;
+  name: string;
+}
+
 export function SettingsSheet({
   open,
   config,
@@ -27,6 +32,8 @@ export function SettingsSheet({
   const [provider, setProvider] = useState<ProviderId>("openai");
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState(PROVIDERS.openai.model);
+  const [models, setModels] = useState<ModelOption[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -40,6 +47,43 @@ export function SettingsSheet({
     setSaving(false);
   }, [open, config]);
 
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setModelsLoading(true);
+    (async () => {
+      try {
+        const res = await fetch(`/api/models?provider=${encodeURIComponent(provider)}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) throw new Error("models unavailable");
+        const data = await res.json();
+        const list: ModelOption[] = Array.isArray(data.models)
+          ? data.models.filter(
+              (m: unknown): m is ModelOption =>
+                Boolean(m) &&
+                typeof (m as ModelOption).id === "string" &&
+                typeof (m as ModelOption).name === "string"
+            )
+          : [];
+        if (!cancelled) {
+          setModels(
+            list.length ? list : PROVIDERS[provider].models.map((id) => ({ id, name: id }))
+          );
+        }
+      } catch {
+        if (!cancelled) {
+          setModels(PROVIDERS[provider].models.map((id) => ({ id, name: id })));
+        }
+      } finally {
+        if (!cancelled) setModelsLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, provider]);
+
   function pickProvider(next: ProviderId) {
     setProvider(next);
     setModel(PROVIDERS[next].model);
@@ -49,6 +93,10 @@ export function SettingsSheet({
 
   const hasSavedKey = Boolean(config?.hasKey && config.provider === provider);
   const preset = PROVIDERS[provider];
+  const modelOptions = [...models];
+  if (model && !modelOptions.some((option) => option.id === model)) {
+    modelOptions.unshift({ id: model, name: `${model} (current)` });
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -98,15 +146,20 @@ export function SettingsSheet({
 
         <div className="field">
           <label htmlFor="model">Model</label>
-          <input
-            id="model"
-            type="text"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder={preset.model || "model-name"}
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-          />
+          <select id="model" value={model} onChange={(e) => setModel(e.target.value)}>
+            {modelOptions.map((option) => (
+              <option key={option.id} value={option.id} title={option.id}>
+                {option.name}
+              </option>
+            ))}
+          </select>
+          {modelsLoading && (
+            <p className="field-hint">Loading models from {preset.label}…</p>
+          )}
+          {!modelsLoading &&
+            modelOptions.find((option) => option.id === model)?.name !== model && (
+              <p className="field-hint">Model ID: {model}</p>
+            )}
           {provider === "groq" && (
             <p className="field-hint">
               Free-tier token limits vary by model. If you hit token-limit errors, try a model with

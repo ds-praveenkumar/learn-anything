@@ -5,7 +5,11 @@ export interface FriendlyError {
 
 /** Translate raw provider failures into short, actionable messages. Never echo
  * raw upstream JSON or stack traces back to the learner. */
-export function friendlyTutorError(status: number, raw: string): FriendlyError {
+export function friendlyTutorError(
+  status: number,
+  raw: string,
+  context?: { provider?: string; model?: string }
+): FriendlyError {
   const text = raw.toLowerCase();
   const has = (...keys: string[]) => keys.some((key) => text.includes(key));
 
@@ -23,13 +27,17 @@ export function friendlyTutorError(status: number, raw: string): FriendlyError {
     return {
       status: 402,
       message:
-        "Your provider account is out of credit or quota. Check billing with your provider, or switch providers in Settings.",
+        context?.provider === "opencode"
+          ? "Your OpenCode Console account is out of credit. Add credits at opencode.ai/console, choose a different provider in Settings, or use OpenCode's free models inside the OpenCode app."
+          : "Your provider account is out of credit or quota. Check billing with your provider, or switch providers in Settings.",
     };
   }
   if (has("model_not_found", "does not exist", "decommissioned", "no such model", "unknown model") || status === 404) {
     return {
       status: 400,
-      message: "That model isn't available from this provider. Choose a different model in Settings.",
+      message: context?.model
+        ? `The model “${context.model}” isn't available from this provider. Choose a different model from the dropdown in Settings.`
+        : "That model isn't available from this provider. Choose a different model from the dropdown in Settings.",
     };
   }
   if (has("context_length", "maximum context", "context length", "too many tokens")) {
