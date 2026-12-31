@@ -67,13 +67,25 @@ export function SettingsSheet({
             )
           : [];
         if (!cancelled) {
-          setModels(
-            list.length ? list : PROVIDERS[provider].models.map((id) => ({ id, name: id }))
-          );
+          const nextList = list.length
+            ? list
+            : PROVIDERS[provider].models.map((id) => ({ id, name: id }));
+          setModels(nextList);
+          if (provider === "openrouter") {
+            setModel((prev) =>
+              nextList.some((option) => option.id === prev) ? prev : nextList[0]?.id ?? prev
+            );
+          }
         }
       } catch {
         if (!cancelled) {
-          setModels(PROVIDERS[provider].models.map((id) => ({ id, name: id })));
+          const nextList = PROVIDERS[provider].models.map((id) => ({ id, name: id }));
+          setModels(nextList);
+          if (provider === "openrouter") {
+            setModel((prev) =>
+              nextList.some((option) => option.id === prev) ? prev : nextList[0]?.id ?? prev
+            );
+          }
         }
       } finally {
         if (!cancelled) setModelsLoading(false);
@@ -94,7 +106,11 @@ export function SettingsSheet({
   const hasSavedKey = Boolean(config?.hasKey && config.provider === provider);
   const preset = PROVIDERS[provider];
   const modelOptions = [...models];
-  if (model && !modelOptions.some((option) => option.id === model)) {
+  if (
+    provider !== "openrouter" &&
+    model &&
+    !modelOptions.some((option) => option.id === model)
+  ) {
     modelOptions.unshift({ id: model, name: `${model} (current)` });
   }
 
@@ -160,6 +176,11 @@ export function SettingsSheet({
             modelOptions.find((option) => option.id === model)?.name !== model && (
               <p className="field-hint">Model ID: {model}</p>
             )}
+          {provider === "openrouter" && (
+            <p className="field-hint">
+              Showing free models only (zero cost). Free models have provider rate limits.
+            </p>
+          )}
           {provider === "groq" && (
             <p className="field-hint">
               Free-tier token limits vary by model. If you hit token-limit errors, try a model with
