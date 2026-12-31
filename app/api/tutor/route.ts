@@ -1,7 +1,15 @@
 import { NextResponse } from "next/server";
 import { buildSystemPrompt } from "@/lib/prompt";
-import { PROVIDERS } from "@/lib/providers";
-import type { Message, Phase, ProviderConfig, Session, Subskill, TutorResult } from "@/lib/types";
+import { isProviderId, PROVIDERS } from "@/lib/providers";
+import type {
+  Message,
+  Phase,
+  ProviderConfig,
+  ProviderId,
+  Session,
+  Subskill,
+  TutorResult,
+} from "@/lib/types";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -56,19 +64,32 @@ function parseTutorJson(raw: string): TutorResult | null {
   return out;
 }
 
+// Fixed, allowlisted endpoints only — the client never supplies a URL.
+function endpointFor(provider: ProviderId): string {
+  switch (provider) {
+    case "openai":
+      return "https://api.openai.com/v1/chat/completions";
+    case "gemini":
+      return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+    case "groq":
+      return "https://api.groq.com/openai/v1/chat/completions";
+    case "openrouter":
+      return "https://openrouter.ai/api/v1/chat/completions";
+  }
+}
+
 function resolveConfig(config: Partial<ProviderConfig> | undefined) {
-  const provider = config?.provider && config.provider in PROVIDERS ? config.provider : "openai";
+  if (!isProviderId(config?.provider)) {
+    return { error: "Choose a supported provider in Settings." };
+  }
   if (!config?.apiKey?.trim()) {
     return { error: "No API key configured. Open Settings and add your provider key.", status: 401 };
   }
-  const preset = PROVIDERS[provider];
-  const baseUrl = provider === "custom" ? config.baseUrl?.trim().replace(/\/+$/, "") : preset.baseUrl;
-  const model = config.model?.trim() || preset.model;
-  if (!baseUrl || !/^https?:\/\//.test(baseUrl)) {
-    return { error: "Add a valid base URL for the custom provider." };
-  }
+  const provider = config.provider;
+  const endpoint = endpointFor(provider);
+  const model = config.model?.trim() || PROVIDERS[provider].model;
   if (!model) return { error: "Add a model name." };
-  return { provider, apiKey: config.apiKey.trim(), baseUrl, model };
+  return { provider, apiKey: config.apiKey.trim(), endpoint, model };
 }
 
 export async function POST(req: Request) {
@@ -101,7 +122,7 @@ export async function POST(req: Request) {
     ...history,
   ];
 
-  const endpoint = `${resolved.baseUrl}/chat/completions`;
+  const endpoint = resolved.endpoint;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     Authorization: `Bearer ${resolved.apiKey}`,

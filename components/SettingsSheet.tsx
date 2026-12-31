@@ -21,7 +21,6 @@ export function SettingsSheet({
   const [provider, setProvider] = useState<ProviderId>("openai");
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState(PROVIDERS.openai.model);
-  const [baseUrl, setBaseUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -30,14 +29,12 @@ export function SettingsSheet({
     setProvider(p);
     setApiKey(config?.apiKey ?? "");
     setModel(config?.model ?? PROVIDERS[p].model);
-    setBaseUrl(config?.baseUrl ?? "");
     setError(null);
   }, [open, config]);
 
   function pickProvider(next: ProviderId) {
     setProvider(next);
     setModel(PROVIDERS[next].model);
-    setBaseUrl("");
     setApiKey("");
     setError(null);
   }
@@ -46,13 +43,9 @@ export function SettingsSheet({
     e.preventDefault();
     const key = apiKey.trim();
     const mdl = model.trim();
-    const url = baseUrl.trim();
     if (!key) return setError("Enter an API key to continue.");
     if (!mdl) return setError("Enter a model name.");
-    if (provider === "custom" && !/^https?:\/\//.test(url)) {
-      return setError("Enter a full base URL starting with https://");
-    }
-    onSave({ provider, apiKey: key, model: mdl, baseUrl: provider === "custom" ? url : undefined });
+    onSave({ provider, apiKey: key, model: mdl });
   }
 
   const preset = PROVIDERS[provider];
@@ -79,23 +72,6 @@ export function SettingsSheet({
             ))}
           </select>
         </div>
-
-        {provider === "custom" && (
-          <div className="field">
-            <label htmlFor="baseUrl">Base URL</label>
-            <input
-              id="baseUrl"
-              type="url"
-              inputMode="url"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="https://api.example.com/v1"
-              value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
-            />
-            <p className="field-hint">Must be compatible with the OpenAI chat completions API.</p>
-          </div>
-        )}
 
         <div className="field">
           <label htmlFor="model">Model</label>
@@ -137,9 +113,9 @@ export function SettingsSheet({
         )}
 
         <p className="fineprint">
-          Your key is saved in this browser only. It is sent with each reply request to{" "}
-          {preset.label} and is never stored on this site’s server. AI answers can be wrong —
-          verify important facts.
+          Your key is kept in this tab’s memory only and is never written to storage, so you’ll
+          re-enter it after a page reload. It is sent with each reply request to {preset.label} and
+          is never stored on this site’s server. AI answers can be wrong — verify important facts.
         </p>
 
         <div className="form-actions">

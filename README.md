@@ -11,7 +11,7 @@ A self-learning portal built on the [Socratic Tutor skill](https://github.com/ja
 
 ## Bring your own AI key
 
-The app ships with no server-side LLM key. On first **Start Session** it asks for a provider key (OpenAI, Google Gemini, Groq, OpenRouter, or any OpenAI-compatible endpoint). The key is stored in the browser only and forwarded per request by `/api/tutor`; it is never persisted on the server.
+The app ships with no server-side LLM key. On first **Start Session** it asks for a provider key (OpenAI, Google Gemini, Groq, or OpenRouter). The key is kept in tab memory only, forwarded per request by `/api/tutor` to a fixed allowlisted provider endpoint, and is never persisted in storage or on the server. Only the provider and model are saved to `localStorage`.
 
 ## Run locally
 

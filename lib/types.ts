@@ -36,11 +36,10 @@ export interface TutorResult {
   weakAreas?: string[];
 }
 
-export type ProviderId = "openai" | "gemini" | "groq" | "openrouter" | "custom";
+export type ProviderId = "openai" | "gemini" | "groq" | "openrouter";
 
 export interface ProviderConfig {
   provider: ProviderId;
   apiKey: string;
   model: string;
-  baseUrl?: string;
 }

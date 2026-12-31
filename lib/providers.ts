@@ -32,14 +32,11 @@ export const PROVIDERS: Record<
     keyPlaceholder: "sk-or-…",
     keyUrl: "https://openrouter.ai/keys",
   },
-  custom: {
-    label: "Custom (OpenAI-compatible)",
-    baseUrl: "",
-    model: "",
-    keyPlaceholder: "API key",
-    keyUrl: "",
-  },
 };
+
+export function isProviderId(value: unknown): value is ProviderId {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(PROVIDERS, value);
+}
 
 export const PHASE_LABEL: Record<Phase, string> = {
   diagnostic: "Diagnostic",
