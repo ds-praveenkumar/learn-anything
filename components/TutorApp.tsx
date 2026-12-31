@@ -6,7 +6,9 @@ import { Ledger } from "@/components/Ledger";
 import { Markdown } from "@/components/Markdown";
 import { SettingsSheet } from "@/components/SettingsSheet";
 import { Sheet } from "@/components/Sheet";
+import { ThinkingIndicator } from "@/components/ThinkingIndicator";
 import {
+  AlertIcon,
   ArrowUpIcon,
   LedgerMark,
   LogOutIcon,
@@ -19,6 +21,7 @@ import {
   TrashIcon,
 } from "@/components/Icons";
 import { logoutAction } from "@/lib/admin-actions";
+import { cleanErrorMessage } from "@/lib/errors";
 import { PHASE_LABEL, SUGGESTIONS } from "@/lib/providers";
 import { startPrompt } from "@/lib/prompt";
 import { hasUsableConfig, loadConfig, overallProgress, saveConfig } from "@/lib/store";
@@ -198,20 +201,30 @@ export function TutorApp({ user }: { user: PublicUser }) {
 
   const callTutor = useCallback(
     async (session: Session, messages: Message[], cfg: ProviderConfig): Promise<TutorResult> => {
-      const res = await fetch("/api/tutor", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ config: cfg, session, messages }),
-      });
-      let data: unknown;
+      let res: Response;
+      try {
+        res = await fetch("/api/tutor", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ config: cfg, session, messages }),
+        });
+      } catch {
+        throw new Error(
+          "Couldn't reach the tutor. Check your internet connection and try again."
+        );
+      }
+      let data: unknown = null;
       try {
         data = await res.json();
       } catch {
-        throw new Error("The tutor sent an unreadable reply. Try again.");
+        data = null;
       }
       if (!res.ok) {
-        const err = (data as { error?: string }).error;
-        throw new Error(err || "Something went wrong. Try again.");
+        const raw = (data as { error?: unknown } | null)?.error;
+        throw new Error(cleanErrorMessage(raw, res.status));
+      }
+      if (!data || typeof data !== "object") {
+        throw new Error("The tutor sent an unreadable reply. Try again.");
       }
       return data as TutorResult;
     },
@@ -517,12 +530,12 @@ export function TutorApp({ user }: { user: PublicUser }) {
 
   const showSidebar = hydrated && sessions.length > 0;
   const pct = active ? overallProgress(active) : 0;
-  const loadingLabel =
+  const thinkingKind: "start" | "turn" | "assessment" =
     active && active.messages.length === 0
-      ? "Building your skill map…"
+      ? "start"
       : active?.phase === "assessment"
-        ? "Scoring your assessment…"
-        : "Reading your reasoning…";
+        ? "assessment"
+        : "turn";
   const initials =
     user.name
       .split(/\s+/)
@@ -704,6 +717,11 @@ export function TutorApp({ user }: { user: PublicUser }) {
                 <span className="toolbar-pct">{pct}%</span>
                 <span className="toolbar-label">Mastery</span>
               </button>
+              {loading && (
+                <div className="request-track" role="progressbar" aria-label="Tutor is responding">
+                  <span />
+                </div>
+              )}
             </header>
 
             <div className="thread" ref={threadRef}>
@@ -725,27 +743,16 @@ export function TutorApp({ user }: { user: PublicUser }) {
                     </div>
                   )
                 )}
-                {loading && (
-                  <div className="turn tutor">
-                    <span className="turn-mark" aria-hidden="true">
-                      <LedgerMark size={14} />
-                    </span>
-                    <p className="thinking" role="status">
-                      <span className="thinking-dots" aria-hidden="true">
-                        <i />
-                        <i />
-                        <i />
-                      </span>
-                      {loadingLabel}
-                    </p>
-                  </div>
-                )}
+                {loading && <ThinkingIndicator kind={thinkingKind} />}
               </div>
             </div>
 
             {error && (
               <div className="error-banner" role="alert">
-                <span>{error}</span>
+                <span className="error-icon" aria-hidden="true">
+                  <AlertIcon width={18} height={18} />
+                </span>
+                <span className="error-text">{error}</span>
                 <button type="button" className="btn-secondary small" onClick={retry} disabled={loading}>
                   Try Again
                 </button>
@@ -853,11 +860,11 @@ export function TutorApp({ user }: { user: PublicUser }) {
                 />
                 <button
                   type="submit"
-                  className="send-btn"
-                  aria-label="Send Answer"
+                  className={`send-btn ${loading ? "is-loading" : ""}`}
+                  aria-label={loading ? "Tutor is responding" : "Send Answer"}
                   disabled={loading || !input.trim()}
                 >
-                  <ArrowUpIcon />
+                  {loading ? <span className="send-spinner" aria-hidden="true" /> : <ArrowUpIcon />}
                 </button>
               </form>
               <p className="composer-note">
@@ -908,6 +915,12 @@ export function TutorApp({ user }: { user: PublicUser }) {
             </header>
 
             <div className="home-body">
+              {saveStatus === "error" && (
+                <p className="notice home-notice" role="alert">
+                  We couldn&apos;t load your saved sessions. Check your connection and refresh the
+                  page to try again.
+                </p>
+              )}
               <div className="hero">
                 <h1>What do you want to master?</h1>
                 <p className="lede">

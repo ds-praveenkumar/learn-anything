@@ -40,6 +40,13 @@ export const XIcon = (p: P) => (
   </Base>
 );
 
+export const AlertIcon = (p: P) => (
+  <Base {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 7.5v5M12 16.2v.3" />
+  </Base>
+);
+
 export const ArrowUpIcon = (p: P) => (
   <Base {...p}>
     <path d="M12 19V5M6 11l6-6 6 6" />

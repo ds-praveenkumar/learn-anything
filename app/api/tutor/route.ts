@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { buildSystemPrompt } from "@/lib/prompt";
 import { isProviderId, PROVIDERS } from "@/lib/providers";
+import { friendlyTutorError } from "@/lib/errors";
 import {
   BUDGETS,
   isTokenLimitError,
@@ -181,16 +182,7 @@ export async function POST(req: Request) {
     if (out.ok || !isTokenLimitError(out.status, out.text)) return out;
 
     await new Promise((resolve) => setTimeout(resolve, 1500));
-    out = await post("minimal");
-    if (out.ok || !isTokenLimitError(out.status, out.text)) return out;
-    return {
-      status: 429,
-      ok: false,
-      text: JSON.stringify({
-        error:
-          "This model hit its per-minute token limit (TPM). Wait a few seconds and retry, send a shorter answer, or choose a different model in Settings.",
-      }),
-    };
+    return post("minimal");
   }
 
   let upstream: ProviderReply;
@@ -205,23 +197,8 @@ export async function POST(req: Request) {
   }
 
   if (!upstream.ok) {
-    const msg = extractProviderError(upstream.text);
-    if (upstream.status === 401 || upstream.status === 403) {
-      return bad(msg || "Your API key was rejected. Check it in Settings.", 401);
-    }
-    if (upstream.status === 429) {
-      return bad(msg || "The provider is rate limiting requests. Wait a moment and try again.", 429);
-    }
-    if (upstream.status === 413) {
-      return bad(
-        "The request was too large for this model's limit. Send a shorter answer or pick a different model in Settings.",
-        413
-      );
-    }
-    if (upstream.status === 400) {
-      return bad(msg || "The provider rejected the request.", 400);
-    }
-    return bad(msg || `The provider returned an error (${upstream.status}).`, 502);
+    const friendly = friendlyTutorError(upstream.status, upstream.text);
+    return bad(friendly.message, friendly.status);
   }
 
   let data: { choices?: { message?: { content?: string } }[] };
@@ -235,19 +212,10 @@ export async function POST(req: Request) {
 
   const parsed = parseTutorJson(content);
   if (!parsed) {
-    return bad("The tutor's reply could not be read. Try sending your answer again.", 502);
+    return bad(
+      "The tutor sent a reply we couldn't read. Try sending your answer again.",
+      502
+    );
   }
   return NextResponse.json(parsed);
-}
-
-function extractProviderError(text: string): string {
-  try {
-    const obj = JSON.parse(text) as { error?: { message?: string } | string; message?: string };
-    const err = obj.error;
-    const msg = typeof err === "string" ? err : err?.message || obj.message;
-    if (typeof msg === "string" && msg.trim()) return msg.trim().slice(0, 300);
-  } catch {
-    // not JSON
-  }
-  return text.trim().slice(0, 300);
 }
