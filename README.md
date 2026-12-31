@@ -26,7 +26,7 @@ Environment variables (configured on the Vercel project):
 | `DATABASE_URL` | Neon Postgres pooled connection string |
 | `ADMIN_EMAILS` | Comma-separated emails that receive the admin role on signup |
 
-For local development run `vercel env pull .env.local` after linking the project.
+For local development run `vercel env pull .env.local` after linking the project. Point your local `.env.local` `DATABASE_URL` at a separate Neon branch (e.g. `dev`, created from the default branch) so local testing never touches production data; the `dev` branch already has the same schema.
 
 Schema (already applied to the Neon project):
 
