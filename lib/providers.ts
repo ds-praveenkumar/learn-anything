@@ -25,6 +25,13 @@ export const PROVIDERS: Record<
     keyPlaceholder: "gsk_…",
     keyUrl: "https://console.groq.com/keys",
   },
+  opencode: {
+    label: "OpenCode API",
+    baseUrl: "https://opencode.ai/inference/openai/v1",
+    model: "deepseek-v4.1-flash-fast",
+    keyPlaceholder: "OpenCode Console API key",
+    keyUrl: "https://opencode.ai/console",
+  },
   openrouter: {
     label: "OpenRouter",
     baseUrl: "https://openrouter.ai/api/v1",

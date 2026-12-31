@@ -63,7 +63,7 @@ CREATE TABLE user_settings (
 
 ## Bring your own AI key
 
-The app ships with no server-side LLM key. On first **Start Session** it asks for a provider key (OpenAI, Google Gemini, Groq, or OpenRouter). The key is encrypted with AES-256-GCM (`SETTINGS_SECRET`) and saved with the user's account in `user_settings`, so it persists across reloads and devices. It is never sent back to the browser; `/api/tutor` decrypts it server-side and calls a fixed allowlisted provider endpoint. `/api/tutor`, `/api/state`, and `/api/settings` require a logged-in session.
+The app ships with no server-side LLM key. On first **Start Session** it asks for a provider key (OpenAI, Google Gemini, Groq, OpenRouter, or OpenCode API / Console). The key is encrypted with AES-256-GCM (`SETTINGS_SECRET`) and saved with the user's account in `user_settings`, so it persists across reloads and devices. It is never sent back to the browser; `/api/tutor` decrypts it server-side and calls a fixed allowlisted provider endpoint. `/api/tutor`, `/api/state`, and `/api/settings` require a logged-in session.
 
 ## Run locally
 

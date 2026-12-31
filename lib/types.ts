@@ -44,7 +44,7 @@ export interface PublicUser {
   role: UserRole;
 }
 
-export type ProviderId = "openai" | "gemini" | "groq" | "openrouter";
+export type ProviderId = "openai" | "gemini" | "groq" | "openrouter" | "opencode";
 
 export interface UserSettings {
   provider: ProviderId;

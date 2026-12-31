@@ -113,6 +113,12 @@ export function SettingsSheet({
               a higher TPM such as llama-3.3-70b-versatile.
             </p>
           )}
+          {provider === "opencode" && (
+            <p className="field-hint">
+              Use a paid model from OpenCode Console (for example deepseek-v4.1-flash-fast or
+              qwen3.8-max). Free-tier models require the OpenCode app, not an API key.
+            </p>
+          )}
         </div>
 
         <div className="field">

@@ -88,6 +88,8 @@ function endpointFor(provider: ProviderId): string {
       return "https://api.groq.com/openai/v1/chat/completions";
     case "openrouter":
       return "https://openrouter.ai/api/v1/chat/completions";
+    case "opencode":
+      return "https://opencode.ai/inference/openai/v1/chat/completions";
   }
 }
 
