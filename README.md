@@ -13,7 +13,7 @@ A self-learning portal built on the [Socratic Tutor skill](https://github.com/ja
 
 ## Storage & auth (Neon Postgres)
 
-- **Database**: Neon Postgres project `learn-anything` with tables `users`, `auth_sessions`, and `user_state` (`sessions jsonb`). All account and tutor data persists in Postgres; `/api/state` upserts the signed-in user's sessions.
+- **Database**: Neon Postgres project `learn-anything` with tables `users`, `auth_sessions`, `user_state` (`sessions jsonb`), and `user_settings` (provider, model, encrypted API key). All account and tutor data persists in Postgres; `/api/state` upserts the signed-in user's sessions.
 - **Sessions** use an HttpOnly, SameSite=Lax cookie with a random 256-bit token; only the token hash is stored in `auth_sessions`.
 - **Passwords** are hashed with scrypt and a per-user salt.
 - **Admin access** is granted to emails listed in `ADMIN_EMAILS` (comma-separated); admins can promote or demote other users.
@@ -25,6 +25,7 @@ Environment variables (configured on the Vercel project):
 | --- | --- |
 | `DATABASE_URL` | Neon Postgres pooled connection string |
 | `ADMIN_EMAILS` | Comma-separated emails that receive the admin role on signup |
+| `SETTINGS_SECRET` | 32-byte hex key used to encrypt provider API keys at rest (AES-256-GCM) |
 
 For local development run `vercel env pull .env.local` after linking the project. Point your local `.env.local` `DATABASE_URL` at a separate Neon branch (e.g. `dev`, created from the default branch) so local testing never touches production data; the `dev` branch already has the same schema.
 
@@ -51,11 +52,18 @@ CREATE TABLE user_state (
   sessions jsonb NOT NULL DEFAULT '[]'::jsonb,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE user_settings (
+  user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  provider text NOT NULL,
+  model text NOT NULL,
+  api_key_ciphertext text,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
 ```
 
 ## Bring your own AI key
 
-The app ships with no server-side LLM key. On first **Start Session** it asks for a provider key (OpenAI, Google Gemini, Groq, or OpenRouter). The key is kept in tab memory only, forwarded per request by `/api/tutor` to a fixed allowlisted provider endpoint, and is never persisted in storage or on the server. Only the provider and model are saved to `localStorage`. `/api/tutor` and `/api/state` require a logged-in session.
+The app ships with no server-side LLM key. On first **Start Session** it asks for a provider key (OpenAI, Google Gemini, Groq, or OpenRouter). The key is encrypted with AES-256-GCM (`SETTINGS_SECRET`) and saved with the user's account in `user_settings`, so it persists across reloads and devices. It is never sent back to the browser; `/api/tutor` decrypts it server-side and calls a fixed allowlisted provider endpoint. `/api/tutor`, `/api/state`, and `/api/settings` require a logged-in session.
 
 ## Run locally
 
@@ -77,6 +85,7 @@ vercel --prod
 - `lib/db.ts` / `lib/auth.ts` / `lib/tutor-state.ts` — Neon client, accounts, password/session handling, and saved tutor state
 - `app/api/auth/*` — signup, login, logout
 - `app/api/state` — load and save the signed-in user's tutor sessions
+- `app/api/settings` + `lib/settings-db.ts` + `lib/crypto.ts` — encrypted provider settings per account
 - `app/api/tutor/route.ts` — authenticated provider proxy
 - `app/page.tsx` + `components/TutorApp.tsx` — session lifecycle, chat, commands, server-backed persistence
 - `app/login`, `app/signup`, `components/AuthForm.tsx` — authentication screens

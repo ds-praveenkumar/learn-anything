@@ -2,8 +2,14 @@
 
 import { useEffect, useState } from "react";
 import { PROVIDERS } from "@/lib/providers";
-import type { ProviderConfig, ProviderId } from "@/lib/types";
+import type { ProviderId, UserSettings } from "@/lib/types";
 import { Sheet } from "./Sheet";
+
+export interface SettingsInput {
+  provider: ProviderId;
+  model: string;
+  apiKey?: string;
+}
 
 export function SettingsSheet({
   open,
@@ -13,23 +19,25 @@ export function SettingsSheet({
   onSave,
 }: {
   open: boolean;
-  config: ProviderConfig | null;
+  config: UserSettings | null;
   notice?: string | null;
   onClose: () => void;
-  onSave: (config: ProviderConfig) => void;
+  onSave: (input: SettingsInput) => Promise<void>;
 }) {
   const [provider, setProvider] = useState<ProviderId>("openai");
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState(PROVIDERS.openai.model);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     const p = config?.provider ?? "openai";
     setProvider(p);
-    setApiKey(config?.apiKey ?? "");
     setModel(config?.model ?? PROVIDERS[p].model);
+    setApiKey("");
     setError(null);
+    setSaving(false);
   }, [open, config]);
 
   function pickProvider(next: ProviderId) {
@@ -39,16 +47,31 @@ export function SettingsSheet({
     setError(null);
   }
 
-  function submit(e: React.FormEvent) {
+  const hasSavedKey = Boolean(config?.hasKey && config.provider === provider);
+  const preset = PROVIDERS[provider];
+
+  async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (saving) return;
     const key = apiKey.trim();
     const mdl = model.trim();
-    if (!key) return setError("Enter an API key to continue.");
-    if (!mdl) return setError("Enter a model name.");
-    onSave({ provider, apiKey: key, model: mdl });
+    if (!mdl) {
+      setError("Enter a model name.");
+      return;
+    }
+    if (!key && !hasSavedKey) {
+      setError(`Enter an API key for ${preset.label}.`);
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave({ provider, model: mdl, apiKey: key || undefined });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't save your settings. Try again.");
+      setSaving(false);
+    }
   }
-
-  const preset = PROVIDERS[provider];
 
   return (
     <Sheet open={open} onClose={onClose} title="Tutor Settings">
@@ -106,10 +129,15 @@ export function SettingsSheet({
             type="password"
             autoComplete="off"
             spellCheck={false}
-            placeholder={preset.keyPlaceholder}
+            placeholder={hasSavedKey ? "Saved — enter a new key to replace" : preset.keyPlaceholder}
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
           />
+          {hasSavedKey && (
+            <p className="field-hint">
+              A key is already saved for your account. Leave this blank to keep it.
+            </p>
+          )}
         </div>
 
         {error && (
@@ -119,17 +147,17 @@ export function SettingsSheet({
         )}
 
         <p className="fineprint">
-          Your key is kept in this tab’s memory only and is never written to storage, so you’ll
-          re-enter it after a page reload. It is sent with each reply request to {preset.label} and
-          is never stored on this site’s server. AI answers can be wrong — verify important facts.
+          Your key is encrypted and saved with your account, so you won&apos;t be asked for it again
+          after a reload or on another device. It is only used on the server to call{" "}
+          {preset.label}. AI answers can be wrong — verify important facts.
         </p>
 
         <div className="form-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn-primary">
-            Save Settings
+          <button type="submit" className="btn-primary" disabled={saving}>
+            {saving ? "Saving…" : "Save Settings"}
           </button>
         </div>
       </form>

@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { buildSystemPrompt } from "@/lib/prompt";
-import { isProviderId, PROVIDERS } from "@/lib/providers";
 import { friendlyTutorError } from "@/lib/errors";
+import { getTutorConfig, type ResolvedTutorConfig } from "@/lib/settings-db";
 import {
   BUDGETS,
   isTokenLimitError,
@@ -12,7 +12,6 @@ import {
 import type {
   Message,
   Phase,
-  ProviderConfig,
   ProviderId,
   Session,
   Subskill,
@@ -92,26 +91,11 @@ function endpointFor(provider: ProviderId): string {
   }
 }
 
-function resolveConfig(config: Partial<ProviderConfig> | undefined) {
-  if (!isProviderId(config?.provider)) {
-    return { error: "Choose a supported provider in Settings." };
-  }
-  if (!config?.apiKey?.trim()) {
-    return { error: "No API key configured. Open Settings and add your provider key.", status: 401 };
-  }
-  const provider = config.provider;
-  const endpoint = endpointFor(provider);
-  const model = config.model?.trim() || PROVIDERS[provider].model;
-  if (!model) return { error: "Add a model name." };
-  return { provider, apiKey: config.apiKey.trim(), endpoint, model };
-}
-
 export async function POST(req: Request) {
   const user = await getCurrentUser();
   if (!user) return bad("You need to log in to continue.", 401);
 
   let body: {
-    config?: Partial<ProviderConfig>;
     messages?: Message[];
     session?: Session;
   };
@@ -126,20 +110,31 @@ export async function POST(req: Request) {
     return bad("Missing session or messages.");
   }
 
-  const resolved = resolveConfig(body.config);
-  if ("error" in resolved) return bad(resolved.error!, resolved.status ?? 400);
+  // Provider, model, and decrypted API key come from the user's saved account
+  // settings — the browser never sends or receives the key per request.
+  let config: ResolvedTutorConfig | null;
+  try {
+    config = await getTutorConfig(user.id);
+  } catch (e) {
+    console.error("tutor settings load failed", e);
+    return bad("Couldn't load your tutor settings. Refresh the page and try again.", 502);
+  }
+  if (!config) {
+    return bad("Add an AI provider key in Settings before sending a message.", 400);
+  }
+  const tutorConfig = config;
 
   const history = body.messages
     .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
     .slice(-40)
     .map((m) => ({ role: m.role, content: m.content }));
 
-  const endpoint = resolved.endpoint;
+  const endpoint = endpointFor(tutorConfig.provider);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    Authorization: `Bearer ${resolved.apiKey}`,
+    Authorization: `Bearer ${tutorConfig.apiKey}`,
   };
-  if (resolved.provider === "openrouter") {
+  if (tutorConfig.provider === "openrouter") {
     headers["HTTP-Referer"] = "https://learn-anything.vercel.app";
     headers["X-Title"] = "Learn Anything";
   }
@@ -149,7 +144,7 @@ export async function POST(req: Request) {
   async function callProvider(profile: PayloadProfile, withJsonMode: boolean) {
     const budget = BUDGETS[profile];
     const payload = {
-      model: resolved.model,
+      model: tutorConfig.model,
       messages: [{ role: "system", content: system }, ...trimHistory(history, budget)],
       temperature: 0.4,
       max_tokens: budget.maxTokens,
@@ -177,7 +172,7 @@ export async function POST(req: Request) {
   // Groq free tier has tight tokens-per-minute limits: start compact, and on a
   // token-limit rejection retry once with a minimal prompt + history.
   async function requestProvider(): Promise<ProviderReply> {
-    const initial: PayloadProfile = resolved.provider === "groq" ? "groq" : "normal";
+    const initial: PayloadProfile = tutorConfig.provider === "groq" ? "groq" : "normal";
     let out = await post(initial);
     if (out.ok || !isTokenLimitError(out.status, out.text)) return out;
 

@@ -1,42 +1,4 @@
-import { isProviderId, PROVIDERS } from "./providers";
-import type { ProviderConfig, Session } from "./types";
-
-const CONFIG_KEY = "learn-anything.config.v1";
-
-// Only the non-sensitive provider and model are persisted. The API key lives
-// in memory for the tab and is never written to storage.
-export function loadConfig(): ProviderConfig | null {
-  try {
-    const raw = localStorage.getItem(CONFIG_KEY);
-    if (!raw) return null;
-    const saved = JSON.parse(raw) as { provider?: unknown; model?: unknown };
-    if (!isProviderId(saved.provider)) return null;
-    const provider = saved.provider;
-    return {
-      provider,
-      model: typeof saved.model === "string" ? saved.model : PROVIDERS[provider].model,
-      apiKey: "",
-    };
-  } catch {
-    return null;
-  }
-}
-
-export function saveConfig(config: ProviderConfig) {
-  try {
-    localStorage.setItem(
-      CONFIG_KEY,
-      JSON.stringify({ provider: config.provider, model: config.model })
-    );
-  } catch {
-    // ignore
-  }
-}
-
-export function hasUsableConfig(config: ProviderConfig | null): config is ProviderConfig {
-  if (!config) return false;
-  return Boolean(config.apiKey?.trim() && config.model?.trim());
-}
+import type { Session } from "./types";
 
 export function overallProgress(session: Session): number {
   if (!session.subskills.length) return 0;

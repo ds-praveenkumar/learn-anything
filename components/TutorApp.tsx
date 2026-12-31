@@ -24,7 +24,7 @@ import { logoutAction } from "@/lib/admin-actions";
 import { cleanErrorMessage } from "@/lib/errors";
 import { PHASE_LABEL, SUGGESTIONS } from "@/lib/providers";
 import { startPrompt } from "@/lib/prompt";
-import { hasUsableConfig, loadConfig, overallProgress, saveConfig } from "@/lib/store";
+import { overallProgress } from "@/lib/store";
 import {
   cancelListening,
   ensureEngine,
@@ -37,13 +37,17 @@ import {
 import type {
   Message,
   Phase,
-  ProviderConfig,
   PublicUser,
   Session,
   TutorResult,
+  UserSettings,
 } from "@/lib/types";
 
 const COMMANDS = ["Harder", "Easier", "Just tell me"];
+
+function canTutor(settings: UserSettings | null): settings is UserSettings {
+  return Boolean(settings && settings.hasKey && settings.model.trim());
+}
 
 type VoiceState = "idle" | "loading" | "listening" | "thinking" | "speaking" | "error";
 
@@ -53,7 +57,7 @@ export function TutorApp({ user }: { user: PublicUser }) {
   const skipSaveRef = useRef(true);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [config, setConfig] = useState<ProviderConfig | null>(null);
+  const [config, setConfig] = useState<UserSettings | null>(null);
 
   const [topic, setTopic] = useState("");
   const [targetLevel, setTargetLevel] = useState(4);
@@ -91,7 +95,7 @@ export function TutorApp({ user }: { user: PublicUser }) {
   const voiceOnRef = useRef(false);
   const activeRef = useRef<Session | null>(null);
   const loadingRef = useRef(false);
-  const configRef = useRef<ProviderConfig | null>(null);
+  const configRef = useRef<UserSettings | null>(null);
   const speechSeqRef = useRef(0);
   const sendMessageRef = useRef<(raw?: string) => void>(() => {});
   const beginListeningRef = useRef<() => void>(() => {});
@@ -100,19 +104,31 @@ export function TutorApp({ user }: { user: PublicUser }) {
   loadingRef.current = loading;
   configRef.current = config;
 
-  // Load provider preferences locally and saved sessions from the account.
+  // Load saved tutor settings and sessions from the account.
   useEffect(() => {
     let cancelled = false;
-    setConfig(loadConfig());
     (async () => {
       try {
-        const res = await fetch("/api/state", { cache: "no-store" });
-        if (res.status === 401) {
+        const [stateRes, settingsRes] = await Promise.all([
+          fetch("/api/state", { cache: "no-store" }),
+          fetch("/api/settings", { cache: "no-store" }),
+        ]);
+        if (stateRes.status === 401 || settingsRes.status === 401) {
           window.location.assign("/login");
           return;
         }
-        if (!res.ok) throw new Error("load failed");
-        const data = await res.json();
+        if (!stateRes.ok) throw new Error("load failed");
+        const data = await stateRes.json();
+        if (settingsRes.ok) {
+          const s = await settingsRes.json();
+          if (!cancelled && s && typeof s.provider === "string") {
+            setConfig({
+              provider: s.provider,
+              model: typeof s.model === "string" ? s.model : "",
+              hasKey: Boolean(s.hasKey),
+            });
+          }
+        }
         if (cancelled) return;
         const saved: Session[] = Array.isArray(data.sessions) ? data.sessions : [];
         setSessions(saved);
@@ -200,13 +216,13 @@ export function TutorApp({ user }: { user: PublicUser }) {
   }, []);
 
   const callTutor = useCallback(
-    async (session: Session, messages: Message[], cfg: ProviderConfig): Promise<TutorResult> => {
+    async (session: Session, messages: Message[]): Promise<TutorResult> => {
       let res: Response;
       try {
         res = await fetch("/api/tutor", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ config: cfg, session, messages }),
+          body: JSON.stringify({ session, messages }),
         });
       } catch {
         throw new Error(
@@ -273,7 +289,7 @@ export function TutorApp({ user }: { user: PublicUser }) {
   const beginListening = useCallback(async () => {
     if (!voiceOnRef.current) return;
     if (!activeRef.current || loadingRef.current) return;
-    if (!hasUsableConfig(configRef.current)) return;
+    if (!canTutor(configRef.current)) return;
     setVoiceNote(null);
     setVoiceText("");
     setVoiceState("loading");
@@ -352,11 +368,11 @@ export function TutorApp({ user }: { user: PublicUser }) {
   }, [beginListening, speakReply]);
 
   const runTurn = useCallback(
-    async (session: Session, history: Message[], cfg: ProviderConfig) => {
+    async (session: Session, history: Message[]) => {
       setLoading(true);
       setError(null);
       try {
-        const result = await callTutor(session, history, cfg);
+        const result = await callTutor(session, history);
         applyResult(session.id, result);
         speakReply(result.reply, session.id);
       } catch (e) {
@@ -370,7 +386,7 @@ export function TutorApp({ user }: { user: PublicUser }) {
   );
 
   const beginSession = useCallback(
-    (rawTopic: string, level: number, cfg: ProviderConfig) => {
+    (rawTopic: string, level: number) => {
       const clean = rawTopic.trim().slice(0, 80);
       const id =
         typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -396,7 +412,7 @@ export function TutorApp({ user }: { user: PublicUser }) {
       setError(null);
       setProgressOpen(false);
       setSidebarOpen(false);
-      void runTurn(session, [{ role: "user", content: startPrompt(clean, level) }], cfg);
+      void runTurn(session, [{ role: "user", content: startPrompt(clean, level) }]);
     },
     [runTurn]
   );
@@ -408,28 +424,48 @@ export function TutorApp({ user }: { user: PublicUser }) {
       setHomeError("Enter a topic you want to learn — at least two characters.");
       return;
     }
-    if (!hasUsableConfig(config)) {
+    if (!canTutor(config)) {
       setPendingStart({ topic: clean, level: targetLevel });
-      setSettingsNotice("Add an AI provider key to start your session. It stays in this browser.");
+      setSettingsNotice(
+        "Add an AI provider key to start your session. It's saved with your account for next time."
+      );
       setSettingsOpen(true);
       return;
     }
-    beginSession(clean, targetLevel, config);
+    beginSession(clean, targetLevel);
   }
 
-  function handleSaveSettings(next: ProviderConfig) {
-    setConfig(next);
-    saveConfig(next);
+  async function handleSaveSettings(input: {
+    provider: UserSettings["provider"];
+    model: string;
+    apiKey?: string;
+  }) {
+    const res = await fetch("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    let data: unknown = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    if (!res.ok) {
+      throw new Error(cleanErrorMessage((data as { error?: unknown } | null)?.error, res.status));
+    }
+    const saved = data as UserSettings;
+    setConfig(saved);
     setSettingsOpen(false);
     setSettingsNotice(null);
-    if (pendingStart) {
-      const p = pendingStart;
-      setPendingStart(null);
-      beginSession(p.topic, p.level, next);
-    } else if (pendingSend) {
-      const text = pendingSend;
-      setPendingSend(null);
-      sendMessage(text, next);
+    const p = pendingStart;
+    const text = pendingSend;
+    setPendingStart(null);
+    setPendingSend(null);
+    if (p) {
+      beginSession(p.topic, p.level);
+    } else if (text) {
+      sendMessage(text, saved);
     }
   }
 
@@ -443,12 +479,12 @@ export function TutorApp({ user }: { user: PublicUser }) {
   function requireKey(textToSend?: string) {
     if (textToSend !== undefined) setPendingSend(textToSend);
     setSettingsNotice(
-      "Add an AI provider key to continue this session. It stays in this tab and isn't saved after a reload."
+      "Add an AI provider key to continue this session. It's saved securely with your account."
     );
     setSettingsOpen(true);
   }
 
-  function sendMessage(raw?: string, cfgOverride?: ProviderConfig) {
+  function sendMessage(raw?: string, cfgOverride?: UserSettings) {
     const text = (raw ?? input).trim();
     if (!text || loading || !active) return;
     if (/^show progress$/i.test(text)) {
@@ -456,7 +492,7 @@ export function TutorApp({ user }: { user: PublicUser }) {
       return;
     }
     const cfg = cfgOverride ?? config;
-    if (!hasUsableConfig(cfg)) {
+    if (!canTutor(cfg)) {
       requireKey(text);
       return;
     }
@@ -476,20 +512,20 @@ export function TutorApp({ user }: { user: PublicUser }) {
     setSessions((prev) => prev.map((s) => (s.id === active.id ? next : s)));
     setInput("");
     if (inputRef.current) inputRef.current.style.height = "auto";
-    void runTurn(next, next.messages, cfg);
+    void runTurn(next, next.messages);
   }
   sendMessageRef.current = sendMessage;
 
   function retry() {
     if (!active || loading) return;
-    if (!hasUsableConfig(config)) {
+    if (!canTutor(config)) {
       requireKey();
       return;
     }
     const history: Message[] = active.messages.length
       ? active.messages
       : [{ role: "user", content: startPrompt(active.topic, active.targetLevel) }];
-    void runTurn(active, history, config);
+    void runTurn(active, history);
   }
 
   function showProgress() {
@@ -696,13 +732,13 @@ export function TutorApp({ user }: { user: PublicUser }) {
                 aria-pressed={voiceOn}
                 aria-label={voiceOn ? "Turn voice mode off" : "Turn voice mode on"}
                 title={
-                  hasUsableConfig(config)
+                  canTutor(config)
                     ? voiceOn
                       ? "Turn voice mode off"
                       : "Voice mode: the tutor speaks and listens"
                     : "Add an AI provider key to use voice mode"
                 }
-                disabled={!hasUsableConfig(config)}
+                disabled={!canTutor(config)}
                 onClick={toggleVoice}
               >
                 <MicIcon width={16} height={16} />
@@ -760,7 +796,7 @@ export function TutorApp({ user }: { user: PublicUser }) {
             )}
 
             <footer className="composer-dock">
-              {!hasUsableConfig(config) && (
+              {!canTutor(config) && (
                 <div className="key-needed" role="note">
                   <span>Add an AI provider key to continue this session.</span>
                   <button type="button" className="text-btn" onClick={() => requireKey()}>

@@ -46,8 +46,8 @@ export interface PublicUser {
 
 export type ProviderId = "openai" | "gemini" | "groq" | "openrouter";
 
-export interface ProviderConfig {
+export interface UserSettings {
   provider: ProviderId;
-  apiKey: string;
   model: string;
+  hasKey: boolean;
 }
