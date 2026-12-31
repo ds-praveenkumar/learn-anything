@@ -10,16 +10,27 @@ import {
   ArrowUpIcon,
   LedgerMark,
   LogOutIcon,
+  MicIcon,
   PanelLeftIcon,
   PlusIcon,
   ShieldIcon,
   SlidersIcon,
+  SpeakerIcon,
   TrashIcon,
 } from "@/components/Icons";
 import { logoutAction } from "@/lib/admin-actions";
 import { PHASE_LABEL, SUGGESTIONS } from "@/lib/providers";
 import { startPrompt } from "@/lib/prompt";
 import { hasUsableConfig, loadConfig, overallProgress, saveConfig } from "@/lib/store";
+import {
+  cancelListening,
+  ensureEngine,
+  finishListening,
+  preferredAsrLang,
+  speak,
+  startListening,
+  stopSpeaking,
+} from "@/lib/voice";
 import type {
   Message,
   Phase,
@@ -30,6 +41,8 @@ import type {
 } from "@/lib/types";
 
 const COMMANDS = ["Harder", "Easier", "Just tell me"];
+
+type VoiceState = "idle" | "loading" | "listening" | "thinking" | "speaking" | "error";
 
 export function TutorApp({ user }: { user: PublicUser }) {
   const [hydrated, setHydrated] = useState(false);
@@ -57,6 +70,11 @@ export function TutorApp({ user }: { user: PublicUser }) {
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [pulse, setPulse] = useState(0);
 
+  const [voiceOn, setVoiceOn] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceState>("idle");
+  const [voiceText, setVoiceText] = useState("");
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+
   const threadRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const topicRef = useRef<HTMLInputElement>(null);
@@ -65,6 +83,19 @@ export function TutorApp({ user }: { user: PublicUser }) {
     () => sessions.find((s) => s.id === activeId) ?? null,
     [sessions, activeId]
   );
+
+  // Latest values for the voice callbacks, which outlive a single render.
+  const voiceOnRef = useRef(false);
+  const activeRef = useRef<Session | null>(null);
+  const loadingRef = useRef(false);
+  const configRef = useRef<ProviderConfig | null>(null);
+  const speechSeqRef = useRef(0);
+  const sendMessageRef = useRef<(raw?: string) => void>(() => {});
+  const beginListeningRef = useRef<() => void>(() => {});
+  const speakReplyRef = useRef<(reply: string, sessionId: string) => void>(() => {});
+  activeRef.current = active;
+  loadingRef.current = loading;
+  configRef.current = config;
 
   // Load provider preferences locally and saved sessions from the account.
   useEffect(() => {
@@ -141,6 +172,30 @@ export function TutorApp({ user }: { user: PublicUser }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [sidebarOpen]);
 
+  // Switching sessions while in voice mode: drop the current turn and pick up the new one.
+  useEffect(() => {
+    if (!voiceOnRef.current) return;
+    speechSeqRef.current++;
+    stopSpeaking();
+    cancelListening();
+    setVoiceText("");
+    setVoiceNote(null);
+    setVoiceState("idle");
+    const s = activeRef.current;
+    if (!s || loadingRef.current) return;
+    const last = s.messages[s.messages.length - 1];
+    if (last?.role === "assistant") speakReplyRef.current(last.content, s.id);
+    else beginListeningRef.current();
+  }, [activeId]);
+
+  useEffect(() => {
+    return () => {
+      speechSeqRef.current++;
+      stopSpeaking();
+      cancelListening();
+    };
+  }, []);
+
   const callTutor = useCallback(
     async (session: Session, messages: Message[], cfg: ProviderConfig): Promise<TutorResult> => {
       const res = await fetch("/api/tutor", {
@@ -185,6 +240,104 @@ export function TutorApp({ user }: { user: PublicUser }) {
     );
   }, []);
 
+  // Voice mode: the tutor reads its reply aloud, then listens for the spoken answer.
+  const speakReply = useCallback((reply: string, sessionId: string) => {
+    if (!voiceOnRef.current) return;
+    const seq = ++speechSeqRef.current;
+    setVoiceText("");
+    setVoiceState("speaking");
+    speak(reply, () => {
+      if (seq !== speechSeqRef.current || !voiceOnRef.current) return;
+      if (activeRef.current?.id === sessionId && !loadingRef.current) {
+        beginListeningRef.current();
+      } else {
+        setVoiceState("idle");
+      }
+    });
+  }, []);
+  speakReplyRef.current = speakReply;
+
+  const beginListening = useCallback(async () => {
+    if (!voiceOnRef.current) return;
+    if (!activeRef.current || loadingRef.current) return;
+    if (!hasUsableConfig(configRef.current)) return;
+    setVoiceNote(null);
+    setVoiceText("");
+    setVoiceState("loading");
+    try {
+      await ensureEngine((got, total) => {
+        if (total) {
+          setVoiceNote(
+            `Downloading speech model… ${Math.min(100, Math.round((got / total) * 100))}%`
+          );
+        }
+      });
+      if (!voiceOnRef.current) {
+        setVoiceState("idle");
+        return;
+      }
+      setVoiceNote(null);
+      await startListening(preferredAsrLang(), {
+        onPartial: (t) => setVoiceText(t),
+        onTurn: (t) => {
+          setVoiceText("");
+          if (!t.trim()) {
+            setVoiceState("idle");
+            return;
+          }
+          setVoiceState("thinking");
+          sendMessageRef.current(t);
+        },
+        onError: (msg) => {
+          setVoiceNote(msg);
+          setVoiceState("error");
+        },
+      });
+      if (!voiceOnRef.current) return;
+      setVoiceNote(null);
+      setVoiceState("listening");
+    } catch (e) {
+      if (!voiceOnRef.current) {
+        setVoiceState("idle");
+        return;
+      }
+      setVoiceNote(
+        e instanceof DOMException && e.name === "NotAllowedError"
+          ? "Microphone access was blocked. Allow it in your browser and try again."
+          : e instanceof Error
+            ? e.message
+            : "Voice input is unavailable."
+      );
+      setVoiceState("error");
+    }
+  }, []);
+  beginListeningRef.current = () => void beginListening();
+
+  const toggleVoice = useCallback(() => {
+    if (voiceOnRef.current) {
+      voiceOnRef.current = false;
+      setVoiceOn(false);
+      speechSeqRef.current++;
+      stopSpeaking();
+      cancelListening();
+      setVoiceText("");
+      setVoiceNote(null);
+      setVoiceState("idle");
+      return;
+    }
+    voiceOnRef.current = true;
+    setVoiceOn(true);
+    setVoiceText("");
+    setVoiceNote(null);
+    const s = activeRef.current;
+    const last = s?.messages[s.messages.length - 1];
+    if (s && last?.role === "assistant" && !loadingRef.current) {
+      speakReply(last.content, s.id);
+    } else {
+      void beginListening();
+    }
+  }, [beginListening, speakReply]);
+
   const runTurn = useCallback(
     async (session: Session, history: Message[], cfg: ProviderConfig) => {
       setLoading(true);
@@ -192,13 +345,15 @@ export function TutorApp({ user }: { user: PublicUser }) {
       try {
         const result = await callTutor(session, history, cfg);
         applyResult(session.id, result);
+        speakReply(result.reply, session.id);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Something went wrong. Try again.");
+        if (voiceOnRef.current) setVoiceState("idle");
       } finally {
         setLoading(false);
       }
     },
-    [applyResult, callTutor]
+    [applyResult, callTutor, speakReply]
   );
 
   const beginSession = useCallback(
@@ -292,6 +447,14 @@ export function TutorApp({ user }: { user: PublicUser }) {
       requireKey(text);
       return;
     }
+    if (voiceOnRef.current) {
+      speechSeqRef.current++;
+      stopSpeaking();
+      cancelListening();
+      setVoiceText("");
+      setVoiceNote(null);
+      setVoiceState("thinking");
+    }
     const next: Session = {
       ...active,
       messages: [...active.messages, { role: "user", content: text }],
@@ -302,6 +465,7 @@ export function TutorApp({ user }: { user: PublicUser }) {
     if (inputRef.current) inputRef.current.style.height = "auto";
     void runTurn(next, next.messages, cfg);
   }
+  sendMessageRef.current = sendMessage;
 
   function retry() {
     if (!active || loading) return;
@@ -515,6 +679,24 @@ export function TutorApp({ user }: { user: PublicUser }) {
               </div>
               <button
                 type="button"
+                className={`toolbar-progress toolbar-voice ${voiceOn ? "is-on" : ""}`}
+                aria-pressed={voiceOn}
+                aria-label={voiceOn ? "Turn voice mode off" : "Turn voice mode on"}
+                title={
+                  hasUsableConfig(config)
+                    ? voiceOn
+                      ? "Turn voice mode off"
+                      : "Voice mode: the tutor speaks and listens"
+                    : "Add an AI provider key to use voice mode"
+                }
+                disabled={!hasUsableConfig(config)}
+                onClick={toggleVoice}
+              >
+                <MicIcon width={16} height={16} />
+                <span className="toolbar-label">Voice</span>
+              </button>
+              <button
+                type="button"
                 className="toolbar-progress"
                 onClick={showProgress}
                 aria-label={`Show mastery, ${pct} percent`}
@@ -577,6 +759,45 @@ export function TutorApp({ user }: { user: PublicUser }) {
                   <button type="button" className="text-btn" onClick={() => requireKey()}>
                     Add Key
                   </button>
+                </div>
+              )}
+              {voiceOn && (
+                <div className={`voice-bar is-${voiceState}`} role="status" aria-live="polite">
+                  <span className="voice-state" aria-hidden="true">
+                    {voiceState === "speaking" ? (
+                      <SpeakerIcon width={16} height={16} />
+                    ) : (
+                      <MicIcon width={16} height={16} />
+                    )}
+                  </span>
+                  <span className="voice-msg">
+                    {voiceNote
+                      ? voiceNote
+                      : voiceState === "loading"
+                        ? "Preparing the speech engine…"
+                        : voiceState === "listening"
+                          ? voiceText || "Listening — speak your answer."
+                          : voiceState === "thinking"
+                            ? "Thinking…"
+                            : voiceState === "speaking"
+                              ? "Tutor is speaking…"
+                              : "Voice mode is on."}
+                  </span>
+                  {voiceState === "listening" && (
+                    <button type="button" className="text-btn" onClick={() => finishListening()}>
+                      Done
+                    </button>
+                  )}
+                  {voiceState === "speaking" && (
+                    <button type="button" className="text-btn" onClick={() => stopSpeaking()}>
+                      Skip
+                    </button>
+                  )}
+                  {(voiceState === "idle" || voiceState === "error") && (
+                    <button type="button" className="text-btn" onClick={() => void beginListening()}>
+                      Listen
+                    </button>
+                  )}
                 </div>
               )}
               <div className="chips" aria-label="Tutor commands">

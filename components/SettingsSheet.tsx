@@ -84,6 +84,12 @@ export function SettingsSheet({
             value={model}
             onChange={(e) => setModel(e.target.value)}
           />
+          {provider === "groq" && (
+            <p className="field-hint">
+              Free-tier token limits vary by model. If you hit token-limit errors, try a model with
+              a higher TPM such as llama-3.3-70b-versatile.
+            </p>
+          )}
         </div>
 
         <div className="field">

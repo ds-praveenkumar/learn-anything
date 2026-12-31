@@ -805,6 +805,26 @@ a {
   background: var(--surface-2);
 }
 
+.toolbar-progress:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.toolbar-voice {
+  align-items: center;
+  gap: var(--space-half);
+  font-weight: 600;
+}
+
+.toolbar-voice.is-on {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.toolbar-voice.is-on:hover {
+  background: var(--accent-fill-hover);
+}
+
 .toolbar-pct {
   color: var(--label);
   font-weight: 600;
@@ -1008,6 +1028,44 @@ a {
 
 .key-needed .text-btn {
   min-height: var(--control);
+}
+
+.voice-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-bottom: var(--space-1);
+  padding: var(--space-half) var(--space-1) var(--space-half) var(--space-2);
+  background: var(--surface);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-md);
+  font-size: var(--text-body);
+  line-height: var(--lh-body);
+}
+
+.voice-state {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--label-2);
+}
+
+.voice-msg {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--label);
+}
+
+.voice-bar.is-listening .voice-state {
+  color: var(--accent);
+}
+
+.voice-bar.is-error .voice-msg {
+  white-space: normal;
+  color: var(--danger);
 }
 
 .composer-dock .chips {

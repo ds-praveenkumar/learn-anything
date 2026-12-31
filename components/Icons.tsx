@@ -54,6 +54,20 @@ export const SlidersIcon = (p: P) => (
   </Base>
 );
 
+export const MicIcon = (p: P) => (
+  <Base {...p}>
+    <rect x="9" y="3" width="6" height="11" rx="3" />
+    <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+  </Base>
+);
+
+export const SpeakerIcon = (p: P) => (
+  <Base {...p}>
+    <path d="M4 9v6h4l5 4V5L8 9H4z" />
+    <path d="M16 9a4 4 0 0 1 0 6" />
+  </Base>
+);
+
 export const TrashIcon = (p: P) => (
   <Base {...p}>
     <path d="M4 7h16M9 7V5h6v2M7 7l1 12h8l1-12M10 11v5M14 11v5" />

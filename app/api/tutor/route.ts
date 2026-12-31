@@ -2,6 +2,12 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { buildSystemPrompt } from "@/lib/prompt";
 import { isProviderId, PROVIDERS } from "@/lib/providers";
+import {
+  BUDGETS,
+  isTokenLimitError,
+  trimHistory,
+  type PayloadProfile,
+} from "@/lib/tutor-budget";
 import type {
   Message,
   Phase,
@@ -16,6 +22,12 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const PHASES: Phase[] = ["diagnostic", "teaching", "assessment", "complete"];
+
+interface ProviderReply {
+  status: number;
+  ok: boolean;
+  text: string;
+}
 
 function bad(error: string, status = 400) {
   return NextResponse.json({ error }, { status });
@@ -121,11 +133,6 @@ export async function POST(req: Request) {
     .slice(-40)
     .map((m) => ({ role: m.role, content: m.content }));
 
-  const chat = [
-    { role: "system", content: buildSystemPrompt(session) },
-    ...history,
-  ];
-
   const endpoint = resolved.endpoint;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -136,35 +143,59 @@ export async function POST(req: Request) {
     headers["X-Title"] = "Learn Anything";
   }
 
-  const payload = {
-    model: resolved.model,
-    messages: chat,
-    temperature: 0.4,
-    max_tokens: 2000,
-  };
+  const system = buildSystemPrompt(session);
 
-  async function callProvider(withJsonMode: boolean) {
+  async function callProvider(profile: PayloadProfile, withJsonMode: boolean) {
+    const budget = BUDGETS[profile];
+    const payload = {
+      model: resolved.model,
+      messages: [{ role: "system", content: system }, ...trimHistory(history, budget)],
+      temperature: 0.4,
+      max_tokens: budget.maxTokens,
+    };
     return fetch(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify(
         withJsonMode ? { ...payload, response_format: { type: "json_object" } } : payload
       ),
-      signal: AbortSignal.timeout(50000),
+      signal: AbortSignal.timeout(24000),
     });
   }
 
-  let upstream: Response;
-  try {
-    upstream = await callProvider(true);
-    if (upstream.status === 400) {
-      const text = await upstream.text();
-      if (/response_format|json/i.test(text)) {
-        upstream = await callProvider(false);
-      } else {
-        return bad(extractProviderError(text) || "The provider rejected the request.", 400);
-      }
+  async function post(profile: PayloadProfile): Promise<ProviderReply> {
+    let res = await callProvider(profile, true);
+    let text = await res.text().catch(() => "");
+    if (res.status === 400 && /response_format|json/i.test(text)) {
+      res = await callProvider(profile, false);
+      text = await res.text().catch(() => "");
     }
+    return { status: res.status, ok: res.ok, text };
+  }
+
+  // Groq free tier has tight tokens-per-minute limits: start compact, and on a
+  // token-limit rejection retry once with a minimal prompt + history.
+  async function requestProvider(): Promise<ProviderReply> {
+    const initial: PayloadProfile = resolved.provider === "groq" ? "groq" : "normal";
+    let out = await post(initial);
+    if (out.ok || !isTokenLimitError(out.status, out.text)) return out;
+
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    out = await post("minimal");
+    if (out.ok || !isTokenLimitError(out.status, out.text)) return out;
+    return {
+      status: 429,
+      ok: false,
+      text: JSON.stringify({
+        error:
+          "This model hit its per-minute token limit (TPM). Wait a few seconds and retry, send a shorter answer, or choose a different model in Settings.",
+      }),
+    };
+  }
+
+  let upstream: ProviderReply;
+  try {
+    upstream = await requestProvider();
   } catch (e) {
     const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
     return bad(
@@ -174,20 +205,28 @@ export async function POST(req: Request) {
   }
 
   if (!upstream.ok) {
-    const text = await upstream.text().catch(() => "");
-    const msg = extractProviderError(text);
+    const msg = extractProviderError(upstream.text);
     if (upstream.status === 401 || upstream.status === 403) {
       return bad(msg || "Your API key was rejected. Check it in Settings.", 401);
     }
     if (upstream.status === 429) {
       return bad(msg || "The provider is rate limiting requests. Wait a moment and try again.", 429);
     }
+    if (upstream.status === 413) {
+      return bad(
+        "The request was too large for this model's limit. Send a shorter answer or pick a different model in Settings.",
+        413
+      );
+    }
+    if (upstream.status === 400) {
+      return bad(msg || "The provider rejected the request.", 400);
+    }
     return bad(msg || `The provider returned an error (${upstream.status}).`, 502);
   }
 
   let data: { choices?: { message?: { content?: string } }[] };
   try {
-    data = await upstream.json();
+    data = JSON.parse(upstream.text);
   } catch {
     return bad("The provider sent an unreadable response.", 502);
   }
